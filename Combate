@@ -5635,7 +5635,7 @@ function WinWare:CreateWindow(Config)
 		TabButton.BackgroundTransparency = 1
 		TabButton.BorderColor3 = Color3.fromRGB(0, 0, 0)
 		TabButton.BorderSizePixel = 0
-		TabButton.Size = UDim2.new(1, -6, 0, 43)
+		TabButton.Size = UDim2.new(1, -6, 0, 36)
 		TabButton.ZIndex = 8
 
 		UICorner.CornerRadius = UDim.new(0, 9)
@@ -5677,6 +5677,7 @@ function WinWare:CreateWindow(Config)
 		TabContentLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
 		TabContentLabel.TextSize = 15.000
 		TabContentLabel.TextXAlignment = Enum.TextXAlignment.Left
+		TabContentLabel.TextYAlignment = Enum.TextYAlignment.Center
 
 		SubIndicator.Name = WinWare.RandomString();
 		SubIndicator.Parent = TabButton
@@ -5980,7 +5981,7 @@ function WinWare:CreateWindow(Config)
 			SectionLabel.BorderColor3 = Color3.fromRGB(0, 0, 0)
 			SectionLabel.BorderSizePixel = 0
 			SectionLabel.Position = UDim2.new(0.5, 0, 0, 0)
-			SectionLabel.Size = UDim2.new(1, 0, 0, 14)
+			SectionLabel.Size = UDim2.new(1, 0, 0, 20)
 			SectionLabel.ZIndex = 9
 			SectionLabel.FontFace = WinWare.MontserratSemiBold
 			SectionLabel.Text = Config.Name
@@ -5988,6 +5989,7 @@ function WinWare:CreateWindow(Config)
 			SectionLabel.TextSize = 15.000
 			SectionLabel.TextTransparency = 0
 			SectionLabel.TextXAlignment = Enum.TextXAlignment.Left
+			SectionLabel.TextYAlignment = Enum.TextYAlignment.Center
 
 			SectionHandler.Name = WinWare.RandomString();
 			SectionHandler.Parent = SectionFrame
@@ -5997,7 +5999,7 @@ function WinWare:CreateWindow(Config)
 			SectionHandler.BorderColor3 = Color3.fromRGB(0, 0, 0)
 			SectionHandler.BorderSizePixel = 0
 			SectionHandler.ClipsDescendants = true
-			SectionHandler.Position = UDim2.new(0.5, 0, 0, 20)
+			SectionHandler.Position = UDim2.new(0.5, 0, 0, 24)
 			SectionHandler.Size = UDim2.new(1, -4, 0, 0)
 			SectionHandler.ZIndex = 9
 
@@ -6060,7 +6062,7 @@ function WinWare:CreateWindow(Config)
 					})
 				else
 					WinWare.PlayAnimate(SectionFrame , VSlowTween , {
-						Size = UDim2.new(1, -5, 0, ContentHeight + 22)
+						Size = UDim2.new(1, -5, 0, ContentHeight + 28)
 					})
 
 					WinWare.PlayAnimate(SectionHandler , VSlowTween , {
@@ -8357,8 +8359,8 @@ function internal.createMainWindow()
         ["Subtitle"] = "Dmvs",
         ["Folder"] = "Dmvs",
         ["Icon"] = "rbxassetid://124683554528551",
-        ["Size"] = UDim2.fromOffset(650, 325),
-        ["MinSize"] = Vector2.new(430, 225),
+        ["Size"] = UDim2.fromOffset(650, 420),
+        ["MinSize"] = Vector2.new(430, 290),
         ["Resizable"] = true,
         ["Draggable"] = true,
         ["UseBlur"] = true,
