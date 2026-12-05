@@ -1,3 +1,134 @@
+-- ══════════════════════════════════════════════
+--  AUTO LOAD LOGIC — Nameless Hub (Dmvs)
+--  Mantiene el hub cargado: recarga al teletransportarse y revive la
+--  instancia si se cierra o se detiene. Si este chunk ya fue cargado por
+--  otro auto-loader, no arranca un segundo (evita recursión).
+-- ══════════════════════════════════════════════
+local AUTO_LOAD = {}
+
+local CONFIG = {
+    SCRIPT_URL        = "https://raw.githubusercontent.com/idkclantix/free/refs/heads/main/Combate",
+    RELOAD_ON_TELEPORT = true,
+    RELOAD_DELAY       = 1.5,
+    MAX_RETRIES        = 3,
+    RETRY_DELAY        = 2,
+    REGISTRY_KEY       = "__NamelessDmvsInstance",
+    AUTOLOAD_KEY       = "__DmvsAutoLoad",
+    HEARTBEAT_INTERVAL = 5,
+}
+
+local env = _G
+if type(getgenv) == "function" then
+    local ok, g = pcall(getgenv)
+    if ok and type(g) == "table" then env = g end
+end
+
+local autoLoaderActive = not (type(env[CONFIG.AUTOLOAD_KEY]) == "table"
+    and type(env[CONFIG.AUTOLOAD_KEY].Kill) == "function")
+
+if autoLoaderActive then
+    if type(env[CONFIG.AUTOLOAD_KEY]) == "table" and type(env[CONFIG.AUTOLOAD_KEY].Kill) == "function" then
+        pcall(function() env[CONFIG.AUTOLOAD_KEY].Kill() end)
+    end
+
+    local TeleportService = game:GetService("TeleportService")
+    local Players         = game:GetService("Players")
+    local RunService      = game:GetService("RunService")
+    local player          = Players.LocalPlayer
+
+    local dead        = false
+    local loading     = false
+    local connections = {}
+
+    local function loadScript(reason)
+        if dead or loading then return false end
+        loading = true
+
+        for attempt = 1, CONFIG.MAX_RETRIES do
+            local ok, err = pcall(function()
+                local prev = env[CONFIG.REGISTRY_KEY]
+                if type(prev) == "table" and type(prev.Stop) == "function" then
+                    local stopOk, stopped = pcall(prev.Stop)
+                    if stopOk and stopped == false then
+                        loading = false
+                        return
+                    end
+                end
+
+                local chunk, compileErr = loadstring(game:HttpGet(CONFIG.SCRIPT_URL, true))
+                if type(chunk) ~= "function" then
+                    error("compile failed: " .. tostring(compileErr))
+                end
+                chunk()
+            end)
+
+            if ok then
+                loading = false
+                return true
+            end
+
+            warn(("[AutoLoad] attempt %d/%d failed — %s"):format(attempt, CONFIG.MAX_RETRIES, tostring(err)))
+            if attempt < CONFIG.MAX_RETRIES then
+                task.wait(CONFIG.RETRY_DELAY)
+            end
+        end
+
+        loading = false
+        warn("[AutoLoad] all retries exhausted. Script did not load.")
+        return false
+    end
+
+    if CONFIG.RELOAD_ON_TELEPORT then
+        local teleConn = TeleportService.LocalPlayerArrivedFromTeleport:Connect(function()
+            if dead then return end
+            task.delay(CONFIG.RELOAD_DELAY, function()
+                loadScript("teleport")
+            end)
+        end)
+        connections[#connections + 1] = teleConn
+    end
+
+    task.spawn(function()
+        task.wait(CONFIG.HEARTBEAT_INTERVAL)
+        while not dead do
+            task.wait(CONFIG.HEARTBEAT_INTERVAL)
+            if dead then break end
+
+            local instance = env[CONFIG.REGISTRY_KEY]
+            local alive = type(instance) == "table" and type(instance.Stop) == "function"
+
+            if not alive and not loading then
+                task.delay(0.5, function()
+                    if not dead then
+                        loadScript("heartbeat_revive")
+                    end
+                end)
+            end
+        end
+    end)
+
+    local placeChangeConn = TeleportService.TeleportInitFailed:Connect(function() end)
+    connections[#connections + 1] = placeChangeConn
+
+    AUTO_LOAD.Kill = function()
+        dead = true
+        for _, c in ipairs(connections) do
+            pcall(function() c:Disconnect() end)
+        end
+        connections = {}
+        env[CONFIG.AUTOLOAD_KEY] = nil
+    end
+
+    env[CONFIG.AUTOLOAD_KEY] = AUTO_LOAD
+    -- Si el hub remoto cargó bien, este chunk local actúa solo como cargador
+    -- y se detiene para no duplicar la interfaz. Si la descarga falla, el
+    -- archivo local continúa ejecutándose como respaldo.
+    if loadScript("initial") then return end
+end
+-- ══════════════════════════════════════════════
+--  FIN AUTO LOAD
+-- ══════════════════════════════════════════════
+
 local instanceRegistry = _G
 local previousInstance = instanceRegistry.__NamelessDmvsInstance
 if type(previousInstance) == "table" and type(previousInstance.Stop) == "function" then
@@ -4862,7 +4993,6 @@ function WinWare:CreateWindow(Config)
 
 	local ScaledSize = LPH_NO_VIRTUALIZE(function(Factor)
 		local Base = Window.Size;
-
 		return UDim2.new(Base.X.Scale * Factor , math.floor(Base.X.Offset * Factor) , Base.Y.Scale * Factor , math.floor(Base.Y.Offset * Factor));
 	end);
 
@@ -4881,7 +5011,7 @@ function WinWare:CreateWindow(Config)
 			})
 
 			WinWare.PlayAnimate(WindowFrame , WindowPopTween , {
-				Size = Window.Size
+				Size = ScaledSize(1)
 			})
 
 			Window.Shadow:Render(true);
@@ -4939,6 +5069,7 @@ function WinWare:CreateWindow(Config)
 	LeftMenuFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
 	LeftMenuFrame.BorderSizePixel = 0
 	LeftMenuFrame.Size = UDim2.new(0, 167, 1, 0)
+	LeftMenuFrame.ClipsDescendants = true
 
 	HeadFrame.Name = WinWare.RandomString();
 	HeadFrame.Parent = LeftMenuFrame
@@ -5033,11 +5164,13 @@ function WinWare:CreateWindow(Config)
 	LeftScrollingFrame.BorderColor3 = Color3.fromRGB(0, 0, 0)
 	LeftScrollingFrame.BorderSizePixel = 0
 	LeftScrollingFrame.Position = UDim2.new(0.5, 0, 0, 74)
-	LeftScrollingFrame.Size = UDim2.new(1, -14, 1, -8)
+	LeftScrollingFrame.Size = UDim2.new(1, -14, 1, -82)
+	LeftScrollingFrame.ClipsDescendants = true
 	LeftScrollingFrame.ZIndex = 7
-	LeftScrollingFrame.ScrollBarThickness = 3
+	LeftScrollingFrame.ScrollingEnabled = true
+	LeftScrollingFrame.ScrollBarThickness = 4
 	LeftScrollingFrame.ScrollBarImageColor3 = Color3.fromRGB(219, 219, 219)
-	LeftScrollingFrame.ScrollBarImageTransparency = 0.850
+	LeftScrollingFrame.ScrollBarImageTransparency = 0.450
 	LeftScrollingFrame.ScrollingDirection = Enum.ScrollingDirection.Y
 	LeftScrollingFrame.ElasticBehavior = Enum.ElasticBehavior.Never
 	LeftScrollingFrame.VerticalScrollBarInset = Enum.ScrollBarInset.ScrollBar
@@ -5049,7 +5182,7 @@ function WinWare:CreateWindow(Config)
 
 	WinWare:AddSignal(UIListLayout:GetPropertyChangedSignal('AbsoluteContentSize'):Connect(LPH_NO_VIRTUALIZE(function()
 		LeftScrollingFrame.CanvasSize = UDim2.fromOffset(0,UIListLayout.AbsoluteContentSize.Y + 1)
-		LeftScrollingFrame.ScrollingEnabled = UIListLayout.AbsoluteContentSize.Y > LeftScrollingFrame.AbsoluteSize.Y;
+		LeftScrollingFrame.ScrollingEnabled = true
 	end)))
 
 	BottomFrame.Name = WinWare.RandomString();
@@ -7966,6 +8099,8 @@ end)
 if not loadedWinWare or type(WinWare) ~= "table" then return end
 local VVindUI = {}
 local __uiValues, __uiCallbacks, __uiLocales = {}, {}, {}
+local __uiDefaults = {}
+local __configFolder, __resetWindow = nil, nil
 local __language = "es"
 VVindUI.Flags = __uiValues
 function VVindUI:PreloadIcons(_) end
@@ -7997,15 +8132,162 @@ function VVindUI:OnConfigLoaded(callback)
     return {Disconnect=function() end}
 end
 function VVindUI:SaveAutoConfig() return true end
-function VVindUI:ResetConfiguration(_) for k in pairs(__uiValues) do __uiValues[k] = nil end return true end
+function VVindUI:ResetConfiguration(options)
+    options = type(options) == "table" and options or {}
+    local runCallbacks = options.RunCallbacks ~= false
+    local allOk = true
+    -- Restaurar cada control a su valor por defecto; los controles nativos
+    -- ejecutan su callback al SetValue, lo que apaga las funciones activas.
+    for flag, defaultValue in pairs(__uiDefaults) do
+        local native = WinWare.Flags and WinWare.Flags[flag]
+        local ok = pcall(function()
+            if runCallbacks and type(native) == "table" and type(native.SetValue) == "function" then
+                native:SetValue(defaultValue)
+            else
+                __uiValues[flag] = defaultValue
+                local cb = __uiCallbacks[flag]
+                if runCallbacks and type(cb) == "function" then
+                    pcall(cb, defaultValue, {Source = "code"})
+                end
+            end
+        end)
+        if not ok then allOk = false end
+    end
+    -- Borrar las configuraciones guardadas en disco.
+    if options.ClearSavedConfigs ~= false then
+        pcall(function()
+            local folder = __configFolder
+            if folder and type(isfolder) == "function" and isfolder(folder) then
+                local files = (type(listfiles) == "function") and listfiles(folder) or {}
+                for _, path in ipairs(files) do
+                    if type(isfile) == "function" and isfile(path) and type(delfile) == "function" then
+                        pcall(delfile, path)
+                    end
+                end
+            end
+            if type(__resetWindow) == "table" and type(__resetWindow.Config) == "table"
+                and type(__resetWindow.Config.RefreshConfig) == "function" then
+                pcall(function() __resetWindow.Config:RefreshConfig() end)
+            end
+        end)
+    end
+    return allOk
+end
 function VVindUI:SetKeybindContext(_) end
 function VVindUI:SetScaleRange(...) end
 function VVindUI:Notify(cfg)
     pcall(function() WinWare:Notify({Title=cfg.Title or "Nameless Hub", Content=cfg.Text or "", Duration=cfg.Duration or 4}) end)
 end
 function VVindUI:Confirm(cfg)
-    if cfg and type(cfg.Callback) == "function" then pcall(cfg.Callback, false) end
-    return false
+    cfg = type(cfg) == "table" and cfg or {}
+    local screenGui = WinWare.ScreenGui
+    if not screenGui then
+        if type(cfg.Callback) == "function" then pcall(cfg.Callback, true) end
+        return {["Close"] = function() end}
+    end
+
+    local backdrop = Instance.new("Frame")
+    backdrop.Name = "NamelessConfirmBackdrop"
+    backdrop.Size = UDim2.fromScale(1, 1)
+    backdrop.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+    backdrop.BackgroundTransparency = 0.45
+    backdrop.BorderSizePixel = 0
+    backdrop.ZIndex = 999989
+
+    local root = Instance.new("Frame")
+    root.Name = "NamelessConfirmDialog"
+    root.AnchorPoint = Vector2.new(0.5, 0.5)
+    root.Position = UDim2.fromScale(0.5, 0.5)
+    root.Size = UDim2.fromOffset(400, 208)
+    root.BackgroundColor3 = Color3.fromRGB(18, 18, 24)
+    root.BorderSizePixel = 0
+    root.ZIndex = 999990
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 12)
+    corner.Parent = root
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = Color3.fromRGB(60, 126, 255)
+    stroke.Transparency = 0.55
+    stroke.Thickness = 1
+    stroke.Parent = root
+
+    local title = Instance.new("TextLabel")
+    title.BackgroundTransparency = 1
+    title.Size = UDim2.new(1, -32, 0, 28)
+    title.Position = UDim2.new(0, 16, 0, 14)
+    title.Font = Enum.Font.GothamBold
+    title.Text = tostring(cfg.Title or "Confirmar")
+    title.TextColor3 = Color3.fromRGB(250, 248, 250)
+    title.TextSize = 18
+    title.TextWrapped = true
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.TextYAlignment = Enum.TextYAlignment.Top
+    title.ZIndex = 999991
+    title.Parent = root
+
+    local body = Instance.new("TextLabel")
+    body.BackgroundTransparency = 1
+    body.Size = UDim2.new(1, -32, 0, 96)
+    body.Position = UDim2.new(0, 16, 0, 48)
+    body.Font = Enum.Font.Gotham
+    body.Text = tostring(cfg.Text or "")
+    body.TextColor3 = Color3.fromRGB(186, 182, 196)
+    body.TextSize = 14
+    body.TextWrapped = true
+    body.TextXAlignment = Enum.TextXAlignment.Left
+    body.TextYAlignment = Enum.TextYAlignment.Top
+    body.ZIndex = 999991
+    body.Parent = root
+
+    local function makeButton(text, color, positionX)
+        local btn = Instance.new("TextButton")
+        btn.Size = UDim2.fromOffset(176, 38)
+        btn.Position = UDim2.new(0, positionX, 1, -56)
+        btn.BackgroundColor3 = color
+        btn.BorderSizePixel = 0
+        btn.AutoButtonColor = true
+        btn.Font = Enum.Font.GothamBold
+        btn.Text = tostring(text)
+        btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+        btn.TextSize = 14
+        btn.ZIndex = 999992
+        local btnCorner = Instance.new("UICorner")
+        btnCorner.CornerRadius = UDim.new(0, 8)
+        btnCorner.Parent = btn
+        btn.Parent = root
+        return btn
+    end
+    local cancelBtn  = makeButton(cfg.CancelText or "Cancelar", Color3.fromRGB(48, 48, 58), 16)
+    local confirmBtn = makeButton(cfg.ConfirmText or "Confirmar",
+        cfg.Danger and Color3.fromRGB(190, 62, 62) or Color3.fromRGB(60, 126, 255), 208)
+
+    local closed = false
+    local function finish(confirmed)
+        if closed then return end
+        closed = true
+        pcall(function() root:Destroy() end)
+        pcall(function() backdrop:Destroy() end)
+        if type(cfg.Callback) == "function" then
+            pcall(cfg.Callback, confirmed == true)
+        end
+    end
+    local function bindButton(button, value)
+        local ok = pcall(function()
+            if type(WinWare.CreateInput) == "function" then
+                WinWare:CreateInput(button, function() finish(value) end)
+            end
+        end)
+        if not ok then
+            button.MouseButton1Click:Connect(function() finish(value) end)
+        end
+    end
+    bindButton(cancelBtn, false)
+    bindButton(confirmBtn, true)
+    bindButton(backdrop, false)
+
+    backdrop.Parent = screenGui
+    root.Parent = screenGui
+    return {["Close"] = function() finish(false) end}
 end
 local function optionValues(options)
     local out = {}
@@ -8069,7 +8351,10 @@ local function addControl(section, method, cfg)
     local flag = cfg.Flag or cfg.SharedFlag
     local default = cfg.Default
     if default == nil then default = cfg.Value end
-    if flag and default ~= nil and __uiValues[flag] == nil then __uiValues[flag] = default end
+    if flag and default ~= nil then
+        __uiDefaults[flag] = default
+        if __uiValues[flag] == nil then __uiValues[flag] = default end
+    end
     local callback = cfg.Callback
     if flag and type(callback) == "function" then __uiCallbacks[flag] = callback end
     local converted = {Default=default, Flag=flag, Callback=function(value, ...)
@@ -8107,6 +8392,7 @@ local function createAssetGrid(rawSection, controlCfg)
     controlCfg = type(controlCfg) == "table" and controlCfg or {}
     local flag = controlCfg.Flag
     local value = controlCfg.Default
+    if flag then __uiDefaults[flag] = value end
     if flag and __uiValues[flag] == nil then __uiValues[flag] = value end
     local listeners = {}
     local labelText = controlCfg.Text or controlCfg.Title or controlCfg.Label or "Presets"
@@ -8148,7 +8434,11 @@ end
 local __window
 function VVindUI:CreateWindow(cfg)
     __window = WinWare:CreateWindow({Name=cfg.Title or "Nameless Hub", Content=cfg.Subtitle or "", Size=cfg.Size or UDim2.fromOffset(750,535), ConfigFolder=cfg.Folder or "NamelessHub"})
-    if __window then __window.Keybind = nil end
+    if __window then
+        __window.Keybind = nil
+        __configFolder = __window.ConfigFolder
+        __resetWindow = __window
+    end
     local wrapper = {}
     local CONTROL_METHODS = {"AddToggle","AddSlider","AddDropdown","AddColorPicker","AddKeybind","AddButton","AddLabel","AddParagraph"}
     local function wrapPage(rawPage)
@@ -8359,8 +8649,8 @@ function internal.createMainWindow()
         ["Subtitle"] = "Dmvs",
         ["Folder"] = "Dmvs",
         ["Icon"] = "rbxassetid://124683554528551",
-        ["Size"] = UDim2.fromOffset(650, 420),
-        ["MinSize"] = Vector2.new(430, 290),
+        ["Size"] = UDim2.fromOffset(650, 340),
+        ["MinSize"] = Vector2.new(430, 225),
         ["Resizable"] = true,
         ["Draggable"] = true,
         ["UseBlur"] = true,
@@ -8601,7 +8891,6 @@ local translations = {
         ["toggle.fly_hack"] = "Fly",
         ["slider.fly_speed"] = "Velocidad de Fly",
         ["slider.speed_hack_speed"] = "Velocidad de Speed",
-        ["toggle.noclip"] = "Noclip",
         ["toggle.infinite_jump"] = "Salto Infinito",
         ["toggle.spin"] = "Girar",
         ["slider.spin_speed"] = "Velocidad de Giro",
@@ -8617,6 +8906,7 @@ local translations = {
         ["toggle.headless"] = "Headless",
         ["toggle.korblox"] = "Korblox",
         ["toggle.invisible"] = "Invisibilidad",
+        ["toggle.goodmode"] = "GoodMode",
         ["toggle.enable_macro"] = "Macro",
         ["section.jump_sound"] = "Sonido De Salto",
         ["toggle.jump_sound"] = "Sonido De Salto",
@@ -8767,9 +9057,6 @@ if type(Window) == "table" and type(Window.CreateMinimizeButton) == "function" t
     pcall(function() Window:CreateMinimizeButton() end)
 end
 local TAB_LAYOUTS = {
-    ["buttons"] = {
-        {["id"] = "main", ["name"] = "tab.buttons", ["icon"] = "smartphone", ["sections"] = {"section.mobile_buttons"}},
-    },
     ["silent_aim"] = {
         {["id"] = "main", ["name"] = "tab.silent_aim", ["icon"] = "target", ["sections"] = {"section.silent_aim", "section.target_selection", "section.fov_settings"}},
     },
@@ -8819,6 +9106,17 @@ function internal.createTab(id, titleKey, icon)
 end
 function internal.createSection(id, name, icon, subpageId)
     local layout = tabPages[id]
+    if not layout then
+        -- Pestaña retirada del menú (p. ej. Animaciones): la sección ya no se
+        -- dibuja, pero todo el código y sus callbacks quedan intactos y sin
+        -- producir efectos visibles.
+        local dummy = {}
+        for _, method in ipairs({"AddToggle","AddSlider","AddDropdown","AddColorPicker","AddKeybind","AddButton","AddLabel","AddParagraph"}) do
+            dummy[method] = function() return noopControl end
+        end
+        dummy.AddAssetGrid = function() return noopControl end
+        return dummy
+    end
     local pageId = subpageId or layout.sectionToPage[name]
     local page = layout.pages[pageId]
     local sectionPosition
@@ -8881,9 +9179,6 @@ function internal.createSection(id, name, icon, subpageId)
         ["Position"] = sectionPosition,
     })
 end
-if not isPC then
-    internal.createTab("buttons", "tab.buttons", "smartphone")
-end
 internal.createTab("silent_aim", "tab.silent_aim", "target")
 internal.createTab("auto_shoot", "tab.auto_shoot", "crosshair")
 internal.createTab("triggerbot", "tab.triggerbot", "mouse-pointer-click")
@@ -8891,7 +9186,9 @@ internal.createTab("hitbox", "tab.hitbox", "box")
 internal.createTab("esp", "tab.esp", "scan-eye")
 internal.createTab("mods", "tab.mods", "sparkles")
 internal.createTab("visuals", "tab.visuals", "eye")
-internal.createTab("animations", "tab.animations", "person-standing")
+-- Pestaña "Animaciones" retirada del menú por ahora: el código de animaciones
+-- sigue en el archivo, pero ya no se crea la pestaña ni sus controles visibles.
+-- internal.createTab("animations", "tab.animations", "person-standing")
 internal.createTab("extra", "tab.extra", "wrench")
 local function isWeaponRestrictedExecutor(name)
     local normalized = tostring(name or ""):lower()
@@ -12757,19 +13054,140 @@ function internal.animationStateMatches(customData, animate)
     return true
 end
 function internal.captureOriginalAnimations(character, animate)
-    if sharedState.animationCharacter ~= character then
+    if not character or not animate then
+        return nil
+    end
+    sharedState.originalAnimBackup = sharedState.originalAnimBackup or {}
+    local backup = sharedState.originalAnimBackup[character]
+    if backup and backup.Raw then
+        sharedState.myOriginalAnims = backup.Bindings
         sharedState.animationCharacter = character
-        sharedState.myOriginalAnims = nil
-        sharedState.animationOriginalDisabled = animate.Disabled
+        sharedState.animationOriginalDisabled = backup.Disabled
+        return backup
     end
-    if sharedState.myOriginalAnims then
-        return
-    end
+    -- Copia exacta de las animaciones de la skin actual antes de aplicar
+    -- cualquier animación personalizada: bindings conocidos + todas las
+    -- animaciones del Animate (incluida Sit u otras que el juego agregue).
     local originals = {}
+    local raw = {}
     for _, binding in ipairs(sharedState.animationBindings) do
-        originals[binding.Key] = tonumber(internal.getAnimationId(internal.getAnimationObject(animate, binding))) or sharedState.defaultAnimationIds[binding.Key]
+        local animation = internal.getAnimationObject(animate, binding)
+        local id = animation and tonumber(internal.getAnimationId(animation))
+        originals[binding.Key] = id
     end
+    for _, descendant in ipairs(animate:GetDescendants()) do
+        if descendant:IsA("Animation") and descendant.Parent and descendant.Parent:IsA("Folder") then
+            raw[descendant.Parent.Name .. "/" .. descendant.Name] = descendant.AnimationId
+        end
+    end
+    backup = {
+        ["Bindings"] = originals,
+        ["Raw"] = raw,
+        ["Disabled"] = animate.Disabled,
+    }
+    sharedState.originalAnimBackup[character] = backup
     sharedState.myOriginalAnims = originals
+    sharedState.animationCharacter = character
+    sharedState.animationOriginalDisabled = animate.Disabled
+    return backup
+end
+local stateReplayTracks = {}
+function internal.stopStateReplayTracks(character)
+    local tracks = stateReplayTracks[character]
+    if not tracks then return end
+    for _, track in ipairs(tracks) do
+        pcall(function() track:Stop(0.15) end)
+    end
+    table.clear(tracks)
+end
+function internal.replayStateAnimation(character, animate, humanoid)
+    if not character or not humanoid or isDestroyed then return end
+    local animator = humanoid:FindFirstChildOfClass("Animator")
+    if not animator then return end
+    local state = humanoid:GetState()
+    local bindingKey
+    if state == Enum.HumanoidStateType.Jumping then
+        bindingKey = "Jump"
+    elseif state == Enum.HumanoidStateType.Freefall or state == Enum.HumanoidStateType.FallingDown then
+        bindingKey = "Fall"
+    elseif state == Enum.HumanoidStateType.Climbing then
+        bindingKey = "Climb"
+    elseif state == Enum.HumanoidStateType.Swimming then
+        bindingKey = humanoid.MoveDirection.Magnitude > 0.1 and "Swim" or "SwimIdle"
+    elseif humanoid.MoveDirection.Magnitude > 0.1 then
+        bindingKey = "Walk"
+    else
+        bindingKey = "Idle"
+    end
+    local binding
+    for _, candidate in ipairs(sharedState.animationBindings) do
+        if candidate.Key == bindingKey then
+            binding = candidate
+            break
+        end
+    end
+    local animation = binding and internal.getAnimationObject(animate, binding)
+    if not animation then return end
+    local desiredPriority = (bindingKey == "Idle" or bindingKey == "Idle2" or bindingKey == "SwimIdle")
+        and Enum.AnimationPriority.Idle or Enum.AnimationPriority.Movement
+    local okTracks, playingTracks = pcall(function() return animator:GetPlayingAnimationTracks() end)
+    if okTracks and playingTracks then
+        for _, track in ipairs(playingTracks) do
+            if track.IsPlaying and track.Priority == desiredPriority then return end
+        end
+    end
+    local ok, track = pcall(function() return animator:LoadAnimation(animation) end)
+    if not ok or not track then return end
+    pcall(function()
+        track.Priority = desiredPriority
+        track.Looped = bindingKey ~= "Jump" and bindingKey ~= "Fall"
+        track:Play(0.15)
+    end)
+    local list = stateReplayTracks[character]
+    if list then
+        for _, old in ipairs(list) do
+            pcall(function() old:Stop(0.15) end)
+        end
+        table.clear(list)
+    else
+        list = {}
+        stateReplayTracks[character] = list
+    end
+    list[#list + 1] = track
+end
+function internal.restartCharacterAnimate(character, animate, humanoid, wasDisabled)
+    if not character or not animate or not humanoid or isDestroyed then return end
+    if wasDisabled then return end
+    local freshAnimate = animate
+    local cloneStarted = false
+    if animate:IsA("LocalScript") and animate.Parent == character then
+        local oldAnimate = animate
+        local ok, clone = pcall(function()
+            local scriptClone = oldAnimate:Clone()
+            scriptClone.Disabled = false
+            return scriptClone
+        end)
+        if ok and clone then
+            pcall(function() oldAnimate:Destroy() end)
+            local parent = oldAnimate.Parent or character
+            local parented = pcall(function() clone.Parent = parent end)
+            if parented and clone.Parent then
+                freshAnimate = clone
+                cloneStarted = true
+            else
+                pcall(function() clone:Destroy() end)
+                freshAnimate = nil
+            end
+        end
+    end
+    if cloneStarted then
+        internal.delayTracked(0.35, function()
+            if isDestroyed or not character.Parent or player.Character ~= character then return end
+            internal.replayStateAnimation(character, freshAnimate or animate, humanoid)
+        end)
+    else
+        internal.replayStateAnimation(character, freshAnimate or animate, humanoid)
+    end
 end
 function internal.applyAnimationRequest(request)
     local character = player.Character
@@ -12797,6 +13215,9 @@ function internal.applyAnimationRequest(request)
         end
     end
     if #changed == 0 then
+        if request.Restore then
+            internal.replayStateAnimation(character, animate, humanoid)
+        end
         return
     end
     local wasDisabled = animate.Disabled
@@ -12835,6 +13256,9 @@ function internal.applyAnimationRequest(request)
         pcall(function()
             animate.Disabled = wasDisabled
         end)
+        if request.Id == sharedState.animationRequestId and player.Character == character and not isDestroyed then
+            internal.restartCharacterAnimate(character, animate, humanoid, wasDisabled)
+        end
     end
 end
 function internal.processAnimationRequests()
@@ -12856,42 +13280,121 @@ function internal.applyCustomAnims(customData)
     if isDestroyed or not customData then
         return
     end
+    local captureCharacter = player.Character
+    local captureAnimate = captureCharacter and captureCharacter:FindFirstChild("Animate")
+    if captureCharacter and captureAnimate then
+        internal.captureOriginalAnimations(captureCharacter, captureAnimate)
+    end
     sharedState.animationRequestId = sharedState.animationRequestId + 1
     sharedState.animationPendingRequest = {["Id"] = sharedState.animationRequestId, ["Data"] = customData, ["Restore"] = false}
     internal.preloadSelectedAnimationAssets(customData)
     internal.processAnimationRequests()
 end
-function internal.restoreDefaultAnimations()
+function internal.restoreTrueAnimations()
     if isDestroyed then
         return
     end
     sharedState.currentActiveAnim = nil
     internal.stopPublicAnimationWatch()
+    local character = player.Character
+    if character then
+        internal.stopStateReplayTracks(character)
+        pcall(internal.stopLocalAnimations)
+    end
+    local animate = character and character:FindFirstChild("Animate")
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    local backup = character and sharedState.originalAnimBackup and sharedState.originalAnimBackup[character]
+    if animate then
+        if backup and backup.Raw then
+            for _, descendant in ipairs(animate:GetDescendants()) do
+                if descendant:IsA("Animation") and descendant.Parent and descendant.Parent:IsA("Folder") then
+                    local key = descendant.Parent.Name .. "/" .. descendant.Name
+                    local originalId = backup.Raw[key]
+                    if originalId then
+                        pcall(function() descendant.AnimationId = originalId end)
+                    end
+                end
+            end
+        end
+        pcall(function() animate.Disabled = false end)
+        if humanoid then
+            internal.restartCharacterAnimate(character, animate, humanoid, false)
+        end
+    end
     sharedState.animationRequestId = sharedState.animationRequestId + 1
-    sharedState.animationPendingRequest = {["Id"] = sharedState.animationRequestId, ["Restore"] = true}
-    internal.processAnimationRequests()
+    sharedState.animationPendingRequest = nil
+end
+function internal.restoreDefaultAnimations()
+    internal.restoreTrueAnimations()
 end
 function internal.restoreAnimationsOnDestroy()
     sharedState.animationRequestId = sharedState.animationRequestId + 1
     sharedState.animationPendingRequest = nil
-    if not sharedState.animationCharacter or player.Character ~= sharedState.animationCharacter or not sharedState.myOriginalAnims then
-        return
-    end
-    local animate = sharedState.animationCharacter:FindFirstChild("Animate")
-    if not animate then
-        return
-    end
-    for _, binding in ipairs(sharedState.animationBindings) do
-        local animation = internal.getAnimationObject(animate, binding)
-        local originalId = sharedState.myOriginalAnims[binding.Key]
-        if animation and originalId then
-            pcall(function()
-                animation.AnimationId = "rbxassetid://" .. tostring(originalId)
-            end)
+    local character = sharedState.animationCharacter or player.Character
+    if not character then return end
+    local animate = character:FindFirstChild("Animate")
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    local backup = (sharedState.originalAnimBackup and sharedState.originalAnimBackup[character])
+        or (sharedState.originalAnimBackup and sharedState.originalAnimBackup[sharedState.animationCharacter])
+    if animate and backup then
+        if backup.Raw then
+            for _, descendant in ipairs(animate:GetDescendants()) do
+                if descendant:IsA("Animation") and descendant.Parent and descendant.Parent:IsA("Folder") then
+                    local key = descendant.Parent.Name .. "/" .. descendant.Name
+                    local originalId = backup.Raw[key]
+                    if originalId then
+                        pcall(function() descendant.AnimationId = originalId end)
+                    end
+                end
+            end
+        end
+        for _, binding in ipairs(sharedState.animationBindings) do
+            local animation = internal.getAnimationObject(animate, binding)
+            local originalId = backup.Bindings and backup.Bindings[binding.Key]
+            if animation and originalId then
+                pcall(function()
+                    animation.AnimationId = "rbxassetid://" .. tostring(originalId)
+                end)
+            end
+        end
+        pcall(function()
+            animate.Disabled = backup.Disabled or false
+        end)
+        if humanoid and not backup.Disabled then
+            internal.restartCharacterAnimate(character, animate, humanoid, backup.Disabled)
         end
     end
-    pcall(function()
-        animate.Disabled = sharedState.animationOriginalDisabled
+    if player.Character then
+        internal.stopStateReplayTracks(player.Character)
+    end
+    sharedState.myOriginalAnims = nil
+    sharedState.animationCharacter = nil
+end
+do
+    -- Copia de seguridad de la skin actual nada más aparecer el personaje,
+    -- sin esperar a activar animaciones, para poder restaurarla tal cual.
+    local function captureCharacterAnimations(character)
+        local function captureNow()
+            local animate = character:FindFirstChild("Animate")
+            if animate then
+                internal.captureOriginalAnimations(character, animate)
+            end
+        end
+        captureNow()
+        character.ChildAdded:Connect(function(child)
+            if child.Name == "Animate" then
+                captureNow()
+            end
+        end)
+    end
+    if player.Character then
+        captureCharacterAnimations(player.Character)
+    end
+    player.CharacterAdded:Connect(captureCharacterAnimations)
+    player.CharacterRemoving:Connect(function(character)
+        if sharedState.originalAnimBackup then
+            sharedState.originalAnimBackup[character] = nil
+        end
     end)
 end
 do
@@ -13125,6 +13628,7 @@ function internal.clearLocalAnimationRig()
 end
 function internal.stopLocalAnimations()
     local state = localAnimationState
+    local character = state.Character
     state.Enabled = false
     state.Data = nil
     state.Request += 1
@@ -13141,6 +13645,11 @@ function internal.stopLocalAnimations()
         state.CharacterAppearanceLoadedConnection = nil
     end
     internal.clearLocalAnimationRig()
+    if character and character.Parent and player.Character == character then
+        local humanoid = character:FindFirstChildOfClass("Humanoid")
+        local animate = character:FindFirstChild("Animate")
+        internal.replayStateAnimation(character, animate, humanoid)
+    end
 end
 local buildLocalAnimationRig
 function internal.getLocalAnimationMovement(humanoid, root)
@@ -13354,10 +13863,11 @@ function internal.createLocalAnimationRig(character, request)
     end
     local selected = state.Data
     local animate = character:FindFirstChild("Animate")
+    local backup = sharedState.originalAnimBackup and sharedState.originalAnimBackup[character]
     local defaults = {}
     for _, binding in ipairs(sharedState.animationBindings) do
         defaults[binding.Key] = tonumber(internal.getAnimationId(internal.getAnimationObject(animate, binding)))
-            or sharedState.defaultAnimationIds[binding.Key]
+            or (backup and backup.Bindings and backup.Bindings[binding.Key])
     end
     local ids = {}
     for key, fallback in pairs(defaults) do ids[key] = selected[key] or fallback end
@@ -13475,6 +13985,11 @@ buildLocalAnimationRig = function(character, request)
 end
 function internal.applyLocalAnimations(data)
     if isDestroyed or not data then return end
+    local captureCharacter = player.Character
+    local captureAnimate = captureCharacter and captureCharacter:FindFirstChild("Animate")
+    if captureCharacter and captureAnimate then
+        internal.captureOriginalAnimations(captureCharacter, captureAnimate)
+    end
     local state = localAnimationState
     local hadGlobal = sharedState.currentActiveAnim ~= nil
     if hadGlobal then internal.restoreDefaultAnimations() end
@@ -15930,56 +16445,6 @@ do end
     end
 end)()
 do end
-(function()
-if not isPC then
-    uiSections.mobileButtons = internal.createSection("buttons", "section.mobile_buttons", "smartphone")
-end
-end)()
-do
-    if not isPC then
-        local section = uiSections.mobileButtons
-        section:AddToggle({
-            ["Text"] = VVindUI:Translate("toggle.button_invisible"), ["TextKey"] = "toggle.button_invisible",
-            ["Flag"] = "MobileButtonInvisible",
-            ["Default"] = false,
-            ["Callback"] = function(enabled)
-                sharedState.setMobileButtonVisible("Invisible", enabled)
-            end,
-        })
-        section:AddToggle({
-            ["Text"] = VVindUI:Translate("toggle.button_silent_aim"), ["TextKey"] = "toggle.button_silent_aim",
-            ["Flag"] = "MobileButtonSilentAim",
-            ["Default"] = false,
-            ["Callback"] = function(enabled)
-                sharedState.setMobileButtonVisible("SilentAim", enabled)
-            end,
-        })
-        section:AddToggle({
-            ["Text"] = VVindUI:Translate("toggle.button_auto_shoot"), ["TextKey"] = "toggle.button_auto_shoot",
-            ["Flag"] = "MobileButtonAutoShoot",
-            ["Default"] = false,
-            ["Callback"] = function(enabled)
-                sharedState.setMobileButtonVisible("AutoShoot", enabled)
-            end,
-        })
-        section:AddToggle({
-            ["Text"] = VVindUI:Translate("toggle.button_esp"), ["TextKey"] = "toggle.button_esp",
-            ["Flag"] = "MobileButtonESP",
-            ["Default"] = false,
-            ["Callback"] = function(enabled)
-                sharedState.setMobileButtonVisible("ESP", enabled)
-            end,
-        })
-        section:AddToggle({
-            ["Text"] = VVindUI:Translate("toggle.button_hitbox"), ["TextKey"] = "toggle.button_hitbox",
-            ["Flag"] = "MobileButtonHitbox",
-            ["Default"] = false,
-            ["Callback"] = function(enabled)
-                sharedState.setMobileButtonVisible("Hitbox", enabled)
-            end,
-        })
-    end
-end
 do end
 (function()
 local interfaceSettingsSection = internal.createSection("extra", "section.interface_settings", "settings")
@@ -21203,11 +21668,12 @@ do
                 move = move + Vector3.new(0, upInput * step, 0)
             end
 
-            -- Raíz anclada y velocidad en cero: quieto se queda fijo en el aire
-            -- (no cae, no tiembla) y solo se mueve cuando hay entrada.
+            -- Sin anclar la raíz: solo se limpia la velocidad para no caerse
+            -- mientras PlatformStand está activo; al quedar quieto no queda
+            -- "pegado/anclado" en el aire.
             pcall(function()
                 clearRootVelocity(r)
-                r.Anchored = true
+                r.Anchored = false
                 if move.Magnitude > 0.0001 then
                     r.CFrame = r.CFrame + move
                 end
@@ -21300,6 +21766,34 @@ uiSections.telaMovementTab:AddToggle({
     ["Callback"] = FeatureRegistry:Bind("Invisibility", internal.setInvisibilityEnabled),
 })
 uiSections.telaMovementTab:AddToggle({
+    ["Text"] = VVindUI:Translate("toggle.goodmode"), ["TextKey"] = "toggle.goodmode",
+    ["Flag"] = "GoodModeEnabled",
+    ["Default"] = false,
+    ["Callback"] = function(enabled)
+        if enabled ~= true then
+            FeatureRegistry:SetActive("Godmode", false)
+            return
+        end
+        -- Solo debe funcionar estando dentro de la partida (no en el lobby).
+        if internal.isInLobby and internal.isInLobby() then
+            FeatureRegistry:SetActive("Godmode", false)
+            task.defer(function()
+                pcall(function() VVindUI:SetUIElementValue("GoodModeEnabled", false, true) end)
+            end)
+            pcall(function()
+                VVindUI:Notify({
+                    ["Title"] = "Nameless Hub",
+                    ["Text"] = "GoodMode solo está disponible dentro de la partida.",
+                    ["Type"] = "warning",
+                    ["Duration"] = 5,
+                })
+            end)
+            return
+        end
+        FeatureRegistry:SetActive("Godmode", true)
+    end,
+})
+uiSections.telaMovementTab:AddToggle({
     ["Text"] = VVindUI:Translate("toggle.infinite_jump"), ["TextKey"] = "toggle.infinite_jump",
     ["Flag"] = "InfiniteJumpEnabled",
     ["Default"] = false,
@@ -21335,6 +21829,10 @@ uiSections.telaMovementTab:AddToggle({
     ["Flag"] = "FlyHackEnabled",
     ["Default"] = false,
     ["Callback"] = function(enabled)
+        -- Al activar Fly se apaga la opción de Velocidad para que no entren en conflicto.
+        if enabled == true and VVindUI:GetValue("SpeedHackEnabled") == true then
+            VVindUI:SetUIElementValue("SpeedHackEnabled", false, true)
+        end
         internal.setFlyHackEnabled(enabled == true)
     end,
 })
@@ -21342,11 +21840,11 @@ uiSections.telaMovementTab:AddSlider({
     ["Text"] = VVindUI:Translate("slider.fly_speed"), ["TextKey"] = "slider.fly_speed",
     ["Flag"] = "FlySpeedValue",
     ["Min"] = 5,
-    ["Max"] = 60,
+    ["Max"] = 55,
     ["Default"] = internal.movementSettings.FlySpeed,
     ["Increment"] = 1,
     ["Callback"] = function(value)
-        internal.movementSettings.FlySpeed = math.clamp(tonumber(value) or 50, 5, 60)
+        internal.movementSettings.FlySpeed = math.clamp(tonumber(value) or 50, 5, 55)
     end,
 })
 -- Sección separada: ajustes de cámara y vista (columna izquierda de Extras)
@@ -21754,40 +22252,184 @@ function internal.startBTools()
     return true
 end
 
-function internal.stopGodmode()
-    if internal.godmodeConnection then
-        internal.godmodeConnection:Disconnect()
-        internal.godmodeConnection = nil
-    end
-    internal.godmodeActive = false
-end
-function internal.activateGodmode()
-    if isDestroyed or internal.godmodeActive then return end
-    local character = player.Character
-    local root = character and character:FindFirstChild("HumanoidRootPart")
-    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-    if not root or not humanoid or humanoid.Health <= 0 then return end
+-- ══════════════════════════════════════════════
+--  GOODMODE (GODMODE) LOGIC — Nameless Hub (Dmvs)
+--  Evita que el personaje reciba daño y muera.
+--  Solo debe aplicarse dentro de la partida (no en el lobby).
+-- ══════════════════════════════════════════════
+local gmPlayers = game:GetService("Players")
+local gmPlayer  = gmPlayers.LocalPlayer
 
-    internal.godmodeActive = true
-    local destination = root.CFrame + Vector3.new(0, -220, 0)
-    local started = os.clock()
-    root.CFrame = destination
-    internal.godmodeConnection = RunService.Heartbeat:Connect(function()
-        if isDestroyed or player.Character ~= character or not root.Parent or not humanoid.Parent then
-            internal.stopGodmode()
-            return
+local godmodeState = {
+    Active      = false,
+    Connections = {},
+    Hooks       = {},
+}
+
+local function hookHumanoid(humanoid)
+    local healthConn = humanoid.HealthChanged:Connect(function(newHealth)
+        if not godmodeState.Active then return end
+        if newHealth < humanoid.MaxHealth then
+            humanoid.Health = humanoid.MaxHealth
         end
-        if os.clock() - started >= 0.80 then
-            internal.stopGodmode()
-            humanoid.BreakJointsOnDeath = false
-            humanoid:ChangeState(Enum.HumanoidStateType.Dead)
-            return
+    end)
+
+    local diedConn = humanoid.Died:Connect(function()
+        if not godmodeState.Active then return end
+        humanoid.Health = humanoid.MaxHealth
+    end)
+
+    pcall(function()
+        humanoid:SetStateEnabled(Enum.HumanoidStateType.Dead,       false)
+        humanoid:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
+        humanoid:SetStateEnabled(Enum.HumanoidStateType.Ragdoll,     false)
+    end)
+
+    godmodeState.Connections[#godmodeState.Connections + 1] = healthConn
+    godmodeState.Connections[#godmodeState.Connections + 1] = diedConn
+    return humanoid
+end
+
+local function shieldCharacterParts(character)
+    for _, part in ipairs(character:GetDescendants()) do
+        if part:IsA("BasePart") then
+            pcall(function() part.CanTouch = false end)
         end
-        root.CFrame = destination
-        root.AssemblyLinearVelocity = Vector3.zero
-        root.AssemblyAngularVelocity = Vector3.zero
+    end
+    local descConn = character.DescendantAdded:Connect(function(desc)
+        if not godmodeState.Active then return end
+        if desc:IsA("BasePart") then
+            task.defer(function()
+                if desc and desc.Parent then
+                    pcall(function() desc.CanTouch = false end)
+                end
+            end)
+        end
+    end)
+    godmodeState.Connections[#godmodeState.Connections + 1] = descConn
+end
+
+local function restoreCharacterParts(character)
+    if not character then return end
+    for _, part in ipairs(character:GetDescendants()) do
+        if part:IsA("BasePart") then
+            pcall(function() part.CanTouch = true end)
+        end
+    end
+end
+
+local function onCharacterAdded(character)
+    if not godmodeState.Active then return end
+    local humanoid = character:WaitForChild("Humanoid", 10)
+    if not humanoid then return end
+
+    hookHumanoid(humanoid)
+    shieldCharacterParts(character)
+
+    task.spawn(function()
+        while godmodeState.Active and humanoid and humanoid.Parent do
+            if humanoid.Health < humanoid.MaxHealth then
+                humanoid.Health = humanoid.MaxHealth
+            end
+            task.wait(0.03)
+        end
     end)
 end
+
+local function installMethodHook()
+    local humanoid = gmPlayer.Character and gmPlayer.Character:FindFirstChildOfClass("Humanoid")
+    if not humanoid then return end
+
+    local mt = getrawmetatable and getrawmetatable(humanoid)
+    if not mt then return end
+
+    local prevNewIndex = rawget(mt, "__newindex")
+    local wasReadOnly = isreadonly and isreadonly(mt)
+    if wasReadOnly and setreadonly then setreadonly(mt, false) end
+
+    local hookFn = newcclosure and newcclosure(function(self, key, value)
+        if godmodeState.Active and key == "Health" and typeof(value) == "number" and value < self.MaxHealth then
+            return
+        end
+        if prevNewIndex then
+            return prevNewIndex(self, key, value)
+        end
+        rawset(self, key, value)
+    end)
+    if not hookFn then return end
+    rawset(mt, "__newindex", hookFn)
+
+    godmodeState.Hooks.mt           = mt
+    godmodeState.Hooks.prevNewIndex = prevNewIndex
+    godmodeState.Hooks.wasReadOnly  = wasReadOnly
+
+    if wasReadOnly and setreadonly then setreadonly(mt, true) end
+end
+
+local function removeMethodHook()
+    local hook = godmodeState.Hooks
+    if not hook.mt then return end
+
+    local wasReadOnly = hook.wasReadOnly
+    if wasReadOnly and setreadonly then setreadonly(hook.mt, false) end
+    rawset(hook.mt, "__newindex", hook.prevNewIndex)
+    if wasReadOnly and setreadonly then setreadonly(hook.mt, true) end
+
+    godmodeState.Hooks = {}
+end
+
+local function clearGodmodeConnections()
+    for _, c in ipairs(godmodeState.Connections) do
+        pcall(function() c:Disconnect() end)
+    end
+    godmodeState.Connections = {}
+end
+
+function internal.startGodmode()
+    -- Sin efecto en el lobby; el toggle también se revierte ahí desde la UI.
+    if internal.isInLobby and internal.isInLobby() then return false end
+    if godmodeState.Active then return true end
+    godmodeState.Active = true
+
+    local character = gmPlayer.Character
+    if character then onCharacterAdded(character) end
+
+    local respawnConn = gmPlayer.CharacterAdded:Connect(function(char)
+        task.delay(0.1, function() onCharacterAdded(char) end)
+    end)
+    godmodeState.Connections[#godmodeState.Connections + 1] = respawnConn
+
+    pcall(installMethodHook)
+    return true
+end
+
+function internal.stopGodmode()
+    if not godmodeState.Active then return end
+    godmodeState.Active = false
+
+    clearGodmodeConnections()
+    pcall(removeMethodHook)
+
+    local character = gmPlayer.Character
+    if character then
+        local humanoid = character:FindFirstChildOfClass("Humanoid")
+        if humanoid then
+            pcall(function()
+                humanoid:SetStateEnabled(Enum.HumanoidStateType.Dead,        true)
+                humanoid:SetStateEnabled(Enum.HumanoidStateType.FallingDown, true)
+                humanoid:SetStateEnabled(Enum.HumanoidStateType.Ragdoll,      true)
+            end)
+        end
+        restoreCharacterParts(character)
+    end
+end
+
+FeatureRegistry:Register("Godmode", {
+    ["StopPhase"] = 1,
+    ["Start"]     = internal.startGodmode,
+    ["Stop"]      = internal.stopGodmode,
+})
+
 uiSections.specialEspTab = internal.createSection("esp", "section.special_esp", "shield")
 uiSections.specialEspTab:AddToggle({
     ["Text"] = VVindUI:Translate("toggle.owner_esp"), ["TextKey"] = "toggle.owner_esp",
@@ -21926,10 +22568,9 @@ local function registerNamelessFeatures()
         end,
         ["Stop"] = function()
             sharedState.autoMixApplyEnabled = false
-            if sharedState.currentActiveAnim and not isDestroyed then
-                internal.restoreDefaultAnimations()
+            if not isDestroyed then
+                internal.restoreTrueAnimations()
             end
-            internal.stopPublicAnimationWatch()
         end,
         ["Cleanup"] = function()
             internal.restoreAnimationsOnDestroy()
@@ -21944,7 +22585,9 @@ local function registerNamelessFeatures()
         end,
         ["Stop"] = function()
             localAnimationState.AutoMix = false
-            internal.stopLocalAnimations()
+            if not isDestroyed then
+                internal.restoreTrueAnimations()
+            end
         end
     })
     FeatureRegistry:Register("NameScanning", {
@@ -22037,6 +22680,22 @@ local function registerNamelessFeatures()
     })
 end
 registerNamelessFeatures()
+-- La pestaña de Animaciones fue retirada del menú: el código sigue en el
+-- archivo, pero cualquier animación guardada/activa se apaga al iniciar para
+-- que no se aplique sin acceso a la interfaz.
+pcall(function()
+    sharedState.autoMixApplyEnabled = false
+    if type(localAnimationState) == "table" then
+        localAnimationState.AutoMix = false
+    end
+    FeatureRegistry:SetActive("PublicAnimations", false)
+    FeatureRegistry:SetActive("LocalAnimations", false)
+    if sharedState.currentActiveAnim ~= nil then
+        pcall(internal.restoreDefaultAnimations)
+    else
+        pcall(internal.stopLocalAnimations)
+    end
+end)
 FeatureRegistry:SetActive("GameState", true)
 FeatureRegistry:SetActive("SpecialESP", true)
 VVindUI:InitializeCallbacks()
