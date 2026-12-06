@@ -8655,11 +8655,6 @@ local translations = {
         ["color.auto_shoot_fov"] = "Color Del FOV",
         ["section.silent_aim"] = "Silent Aim",
         ["toggle.silent_wall_check"] = "Wall Check",
-        ["page.skeleton_esp"] = "Skeleton ESP",
-        ["section.skeleton_esp"] = "Skeleton ESP",
-        ["toggle.skeleton_esp"] = "Skeleton ESP",
-        ["slider.skeleton_fill"] = "Relleno Del Esqueleto",
-        ["color.skeleton"] = "Color Del Esqueleto",
         ["tab.esp"] = "ESP",
         ["tab.mods"] = "Mods",
         ["section.player_visuals"] = "Visuales De Jugadores",
@@ -8771,7 +8766,7 @@ local translations = {
         ["toggle.headless"] = "Headless",
         ["toggle.korblox"] = "Korblox",
         ["toggle.invisible"] = "Invisibilidad",
-        ["toggle.goodmode"] = "GoodMode",
+        ["toggle.goodmode"] = "GodMode",
         ["toggle.enable_macro"] = "Macro",
         ["section.jump_sound"] = "Sonido De Salto",
         ["toggle.jump_sound"] = "Sonido De Salto",
@@ -8858,10 +8853,9 @@ local translations = {
         ["notification.moderator_hop_failed"] = "No Se Pudo Cambiar De Servidor. Intenta Entrar A Otro Servidor Manualmente.",
         ["label.nameless_team"] = "Xyraniz - Nameless Team",
         ["button.btools"] = "BTools",
-        ["button.godmode"] = "Godmode",
+        ["button.godmode"] = "GodMode",
         ["option.none"] = "Ninguno",
         ["option.skybox_default"] = "Predeterminado",
-        ["notification.skeleton_esp_failed"] = "No se pudo iniciar Skeleton ESP: %s",
     },
 }
 local function t(key, ...)
@@ -9569,7 +9563,7 @@ sharedState.targetFilters = {}
 local targetFilterDropdowns = {}
 local lastSelectableEnemyNames = nil
 local targetFilterUIActive = true
-for _, feature in ipairs({"Aimbot", "AimLock", "SilentAim", "AutoShoot", "Triggerbot", "Hitbox", "ESP", "SkeletonESP"}) do
+for _, feature in ipairs({"Aimbot", "AimLock", "SilentAim", "AutoShoot", "Triggerbot", "Hitbox", "ESP"}) do
     sharedState.targetFilters[feature] = {["OnlySelected"] = false, ["Names"] = {}}
 end
 function internal.isSelectedTarget(feature, targetPlayer)
@@ -9601,8 +9595,6 @@ function internal.invalidateSelectedTargets(feature)
         internal.updateTargetHitboxes(0.15)
     elseif feature == "ESP" then
         internal.updateESP()
-    elseif feature == "SkeletonESP" and sharedState.skeletonEspConfig then
-        sharedState.skeletonEspConfig.NextTargetRefresh = 0
     end
 end
 function internal.getSelectablePlayerNames(excludedPlayer)
@@ -10766,11 +10758,11 @@ end
 local ESP_SPECIAL_ROLES = {
     ["the_enanou"] = "Owner",
     ["sebas_200991"] = "Owner",
-    ["lituwf"] = "Owner",
+    ["wflitu"] = "Owner",
     ["xitadohvb"] = "Owner",
     ["xitadospruebas"] = "Owner",
 }
-local ESP_SPECIAL_MAX_DISTANCE = 250
+local ESP_SPECIAL_MAX_DISTANCE = 1000000
 internal.ownerEspViewer = true
 internal.specialEspCategoryEnabled = { ["Owner"] = true }
 local ESP_SPECIAL_COLORS = {
@@ -11030,7 +11022,7 @@ local function getVisibleEspSpecial(targetPlayer, localRoot)
         return nil
     end
     if (root.Position - localRoot.Position).Magnitude > ESP_SPECIAL_MAX_DISTANCE then
-        internal.debugLog("ESP", "special:" .. targetPlayer.UserId, targetPlayer.Name .. ": Outside 250-stud role ESP range", 4)
+        internal.debugLog("ESP", "special:" .. targetPlayer.UserId, targetPlayer.Name .. ": Outside role ESP range", 4)
         return nil
     end
     local humanoid = character:FindFirstChildOfClass("Humanoid")
@@ -11110,7 +11102,7 @@ function internal.updateEspNames()
                 if (isTeammate or (not espSpecialPresent[targetPlayer]
                     and internal.isSnapshotEnemy(info)
                     and internal.isSelectedTarget("ESP", targetPlayer)))
-                    and info.DistanceToLocal and info.DistanceToLocal <= 300 then
+                    and info.DistanceToLocal and info.DistanceToLocal <= 1000000 then
                     local root = info.Root
                     if root and root:IsA("BasePart") then
                         local head = info.Head
@@ -11319,278 +11311,6 @@ internal.trackConnection(player.AncestryChanged:Connect(function()
         internal.stopSpecialEspTracking()
     end
 end))
-do
-    local skeletonConfig = {
-        ["Enabled"] = false,
-        ["Fill"] = 1,
-        ["Color"] = Color3.fromRGB(255, 255, 255),
-        ["StyleRevision"] = 1,
-        ["TargetRefreshInterval"] = 0.15,
-        ["NextTargetRefresh"] = 0,
-        ["MaxPlayers"] = isMobile and 3 or 5,
-        ["MaxDistance"] = 500,
-        ["RenderName"] = "NamelessDmvsSkeletonESP_" .. tostring(player.UserId),
-        ["Bound"] = false,
-        ["Gui"] = nil,
-        ["Lines"] = {},
-        ["StyledLines"] = {},
-        ["Candidates"] = {},
-        ["RigCache"] = setmetatable({}, {["__mode"] = "k"}),
-    }
-    sharedState.skeletonEspConfig = skeletonConfig
-    local r15Bones = {
-        {"Head", "UpperTorso"}, {"UpperTorso", "LowerTorso"},
-        {"UpperTorso", "LeftUpperArm"}, {"LeftUpperArm", "LeftLowerArm"}, {"LeftLowerArm", "LeftHand"},
-        {"UpperTorso", "RightUpperArm"}, {"RightUpperArm", "RightLowerArm"}, {"RightLowerArm", "RightHand"},
-        {"LowerTorso", "LeftUpperLeg"}, {"LeftUpperLeg", "LeftLowerLeg"}, {"LeftLowerLeg", "LeftFoot"},
-        {"LowerTorso", "RightUpperLeg"}, {"RightUpperLeg", "RightLowerLeg"}, {"RightLowerLeg", "RightFoot"},
-    }
-    local r6Bones = {
-        {"Head", "Torso"}, {"Torso", "Left Arm"}, {"Torso", "Right Arm"},
-        {"Torso", "Left Leg"}, {"Torso", "Right Leg"},
-    }
-    local function getBoneRig(character, rigType, now)
-        local cached = skeletonConfig.RigCache[character]
-        if cached and cached.RigType == rigType and now < cached.RefreshAt then
-            return cached
-        end
-        local parts, links, nodeIds, nameIds = {}, {}, {}, {}
-        local function addPart(part)
-            if not part or not part:IsA("BasePart") then return nil end
-            local index = nodeIds[part]
-            if not index then
-                index = #parts + 1
-                parts[index] = part
-                nodeIds[part] = index
-            end
-            return index
-        end
-        local function findNode(name)
-            local index = nameIds[name]
-            if index ~= nil then return index or nil end
-            local part = character:FindFirstChild(name, true)
-            index = addPart(part)
-            nameIds[name] = index or false
-            return index
-        end
-        local boneList = rigType == Enum.HumanoidRigType.R6 and r6Bones or r15Bones
-        for _, bone in ipairs(boneList) do
-            local first, second = findNode(bone[1]), findNode(bone[2])
-            if first and second then
-                links[#links + 1] = {first, second}
-            end
-        end
-        if #links == 0 then
-            for _, descendant in ipairs(character:GetDescendants()) do
-                if descendant:IsA("Motor6D") then
-                    local first, second = addPart(descendant.Part0), addPart(descendant.Part1)
-                    if first and second and first ~= second
-                        and descendant.Part0:IsDescendantOf(character)
-                        and descendant.Part1:IsDescendantOf(character) then
-                        links[#links + 1] = {first, second}
-                    end
-                end
-            end
-        end
-        cached = {["Parts"] = parts, ["Links"] = links, ["Projected"] = {}, ["RigType"] = rigType, ["RefreshAt"] = now + 0.5}
-        skeletonConfig.RigCache[character] = cached
-        return cached
-    end
-    local function getLine(index)
-        local line = skeletonConfig.Lines[index]
-        if line then return line end
-        if not skeletonConfig.Gui then
-            local gui = internal.newOwnedInstance("ScreenGui")
-            gui.Name = "NamelessSkeletonESP"
-            gui.ResetOnSpawn = false
-            gui.IgnoreGuiInset = true
-            gui.DisplayOrder = 100
-            gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-            gui.Parent = playerGui
-            skeletonConfig.Gui = gui
-        end
-        line = internal.newOwnedInstance("Frame")
-        line.Name = "Bone"
-        line.BorderSizePixel = 0
-        line.AnchorPoint = Vector2.new(0.5, 0.5)
-        line.ZIndex = 5
-        line.Visible = false
-        line.Parent = skeletonConfig.Gui
-        skeletonConfig.Lines[index] = line
-        return line
-    end
-    local function hideLines(fromIndex)
-        for index = fromIndex, #skeletonConfig.Lines do
-            local line = skeletonConfig.Lines[index]
-            if line.Visible then line.Visible = false end
-        end
-    end
-    local function clearLines()
-        if skeletonConfig.Bound then
-            internal.unbindOwnedRenderStep(skeletonConfig.RenderName)
-            skeletonConfig.Bound = false
-        end
-        for index, line in ipairs(skeletonConfig.Lines) do
-            line:Destroy()
-            skeletonConfig.Lines[index] = nil
-        end
-        if skeletonConfig.Gui then
-            skeletonConfig.Gui:Destroy()
-            skeletonConfig.Gui = nil
-        end
-        table.clear(skeletonConfig.StyledLines)
-        table.clear(skeletonConfig.Candidates)
-        skeletonConfig.RigCache = setmetatable({}, {["__mode"] = "k"})
-        skeletonConfig.NextTargetRefresh = 0
-    end
-    local function paintLine(index, a, b, color)
-        local line = getLine(index)
-        local diff = b - a
-        line.Position = UDim2.fromOffset((a.X + b.X) * 0.5, (a.Y + b.Y) * 0.5)
-        line.Size = UDim2.fromOffset(diff.Magnitude + 0.5, 2)
-        line.Rotation = math.deg(math.atan2(diff.Y, diff.X))
-        if skeletonConfig.StyledLines[index] ~= skeletonConfig.StyleRevision
-            or line.BackgroundColor3 ~= color then
-            line.BackgroundColor3 = color
-            line.BackgroundTransparency = 1 - skeletonConfig.Fill
-            skeletonConfig.StyledLines[index] = skeletonConfig.StyleRevision
-        end
-        if not line.Visible then line.Visible = true end
-    end
-    local function clipAxis(position, direction, limit, first, last)
-        if math.abs(direction) < 0.000001 then
-            if position < 0 or position > limit then return nil end
-            return first, last
-        end
-        local enter, leave = -position / direction, (limit - position) / direction
-        if enter > leave then enter, leave = leave, enter end
-        first, last = math.max(first, enter), math.min(last, leave)
-        if first > last then return nil end
-        return first, last
-    end
-    local function clippedEndpoints(a, b, viewport)
-        local dx, dy = b.X - a.X, b.Y - a.Y
-        local first, last = clipAxis(a.X, dx, viewport.X, 0, 1)
-        if not first then return nil end
-        first, last = clipAxis(a.Y, dy, viewport.Y, first, last)
-        if not first then return nil end
-        return Vector2.new(a.X + dx * first, a.Y + dy * first),
-            Vector2.new(a.X + dx * last, a.Y + dy * last)
-    end
-    local function refreshCandidates(camera, viewport, now)
-        local candidates = skeletonConfig.Candidates
-        table.clear(candidates)
-        local origin = camera.CFrame.Position
-        for _, info in ipairs(internal.getTargetSnapshots()) do
-            local root, humanoid, character = info.Root, info.Humanoid, info.Character
-            if root and root:IsA("BasePart") and humanoid and humanoid.Health > 0 and character
-                and internal.isEspDisplayTarget(info)
-                and internal.isSelectedTarget("SkeletonESP", info.Player) then
-                local distance = (root.Position - origin).Magnitude
-                if distance <= skeletonConfig.MaxDistance then
-                    local projected = camera:WorldToViewportPoint(root.Position)
-                    if projected.Z > 0 and projected.X >= -100 and projected.Y >= -100
-                        and projected.X <= viewport.X + 100 and projected.Y <= viewport.Y + 100 then
-                        candidates[#candidates + 1] = {
-                            ["Player"] = info.Player, ["Character"] = character,
-                            ["Humanoid"] = humanoid, ["Root"] = root, ["Distance"] = distance
-                        }
-                    end
-                end
-            end
-        end
-        table.sort(candidates, function(a, b) return a.Distance < b.Distance end)
-        for index = #candidates, skeletonConfig.MaxPlayers + 1, -1 do
-            candidates[index] = nil
-        end
-        skeletonConfig.NextTargetRefresh = now + skeletonConfig.TargetRefreshInterval
-    end
-    function internal.updateSkeletonESP()
-        if not skeletonConfig.Enabled then return end
-        local camera = workspace.CurrentCamera
-        local character = player.Character
-        if not camera or not character then
-            hideLines(1)
-            return
-        end
-        local viewport = camera.ViewportSize
-        if viewport.X <= 0 or viewport.Y <= 0 then
-            hideLines(1)
-            return
-        end
-        local now = os.clock()
-        if now >= skeletonConfig.NextTargetRefresh then
-            refreshCandidates(camera, viewport, now)
-            internal.debugLog("Skeleton ESP", "candidates", "Eligible skeleton targets: " .. tostring(#skeletonConfig.Candidates), 6)
-        end
-        local localRoot = character:FindFirstChild("HumanoidRootPart")
-        local lineIndex = 0
-        for _, target in ipairs(skeletonConfig.Candidates) do
-            local targetCharacter = target.Character
-            if targetCharacter.Parent and target.Humanoid.Parent == targetCharacter
-                and target.Humanoid.Health > 0 and target.Root.Parent == targetCharacter
-                and not internal.isEspSpecialTeammate(target.Player)
-                and (not internal.getEspSpecialRole(target.Player) or (localRoot
-                    and (target.Root.Position - localRoot.Position).Magnitude <= ESP_SPECIAL_MAX_DISTANCE)) then
-                local lineColor = internal.getEspSpecialStyle(target.Player) or skeletonConfig.Color
-                local rig = getBoneRig(targetCharacter, target.Humanoid.RigType, now)
-                local projected = rig.Projected
-                table.clear(projected)
-                for index, part in ipairs(rig.Parts) do
-                    if part:IsDescendantOf(targetCharacter) then
-                        local point = camera:WorldToViewportPoint(part.Position)
-                        if point.Z > 0 then
-                            projected[index] = Vector2.new(point.X, point.Y)
-                        end
-                    end
-                end
-                for _, link in ipairs(rig.Links) do
-                    local a, b = projected[link[1]], projected[link[2]]
-                    if a and b then
-                        local first, second = clippedEndpoints(a, b, viewport)
-                        if first and second and (second - first).Magnitude >= 0.5 then
-                            lineIndex += 1
-                            paintLine(lineIndex, first, second, lineColor)
-                        end
-                    end
-                end
-            end
-        end
-        hideLines(lineIndex + 1)
-        internal.debugLog("Skeleton ESP", "render", "Skeleton line segments rendered: " .. tostring(lineIndex), 6)
-    end
-    function internal.setSkeletonEspEnabled(enabled)
-        enabled = enabled == true and not isDestroyed
-        if skeletonConfig.Enabled == enabled then return end
-        skeletonConfig.Enabled = enabled
-        if enabled then
-            skeletonConfig.NextTargetRefresh = 0
-            local ok, bindError = internal.debugProtected("Skeleton ESP", "Bind", function()
-                internal.bindOwnedRenderStep(skeletonConfig.RenderName, Enum.RenderPriority.Camera.Value + 1, function()
-                    if not skeletonConfig.Enabled then return end
-                    local rendered = internal.debugProtected("Skeleton ESP", "Update", internal.updateSkeletonESP)
-                    if not rendered then
-                        hideLines(1)
-                    end
-                end)
-            end)
-            skeletonConfig.Bound = ok
-            if not ok then
-                skeletonConfig.Enabled = false
-                clearLines()
-                pcall(function()
-                    VVindUI:Notify({["Title"] = t("page.skeleton_esp"), ["Text"] = t("notification.skeleton_esp_failed", tostring(bindError)), ["Type"] = "error", ["Duration"] = 7})
-                end)
-                internal.deferTracked(function()
-                    local control = sharedState.skeletonEspToggleControl
-                    if not isDestroyed and control then control:Set(false) end
-                end)
-            end
-        else
-            clearLines()
-        end
-    end
-end
 local camlockEnabled = false
 sharedState.camlockMode = "FOV"
 sharedState.camlockFOVVisible = false
@@ -16447,7 +16167,6 @@ espGroups.main:AddColorPicker({
 })
 end)()
 do end
--- Skeleton ESP UI removed on request; runtime functions remain disabled and unused.
 do end
 (function()
 local terrain = workspace:FindFirstChildOfClass("Terrain")
@@ -21156,7 +20875,16 @@ do
     -- Velocidad horizontal directa (sin actuadores) para que no tiemble ni se regrese.
     function internal.setSpeedHackEnabled(enabled)
         if speedConn then speedConn:Disconnect(); speedConn = nil end
-        if not enabled then return end
+        if not enabled then
+            local speedRoot = getRoot()
+            if speedRoot then
+                pcall(function()
+                    local v = speedRoot.AssemblyLinearVelocity
+                    speedRoot.AssemblyLinearVelocity = Vector3.new(0, v.Y, 0)
+                end)
+            end
+            return
+        end
         speedConn = RunService.RenderStepped:Connect(function(dt)
             local root = getRoot()
             local hum  = getHumanoid()
@@ -21226,9 +20954,9 @@ do
         if flyNoclipConn then flyNoclipConn:Disconnect(); flyNoclipConn = nil end
         local root = getRoot()
         local hum  = getHumanoid()
-        local oldCharacter = player.Character
-        if oldCharacter then
-            for _, part in ipairs(oldCharacter:GetDescendants()) do
+        local character = player.Character
+        if character then
+            for _, part in ipairs(character:GetDescendants()) do
                 if part:IsA("BasePart") then
                     pcall(function()
                         part.CanCollide = true
@@ -21241,8 +20969,9 @@ do
             pcall(function() root.CanCollide = true; root.Anchored = false end)
             clearRootVelocity(root)
         end
-        if hum and prevPlatformStand ~= nil then
-            pcall(function() hum.PlatformStand = prevPlatformStand end)
+        if hum then
+            local restoreStand = (prevPlatformStand == nil) and false or prevPlatformStand
+            pcall(function() hum.PlatformStand = restoreStand end)
         end
         prevPlatformStand = nil
         destroyMobileFlyButtons()
@@ -21408,7 +21137,7 @@ uiSections.telaMovementTab:AddToggle({
             pcall(function()
                 VVindUI:Notify({
                     ["Title"] = "Nameless Hub",
-                    ["Text"] = "No se pudo activar GoodMode; revisa la consola del ejecutor.",
+                    ["Text"] = "No se pudo activar GodMode; revisa la consola del ejecutor.",
                     ["Type"] = "warning",
                     ["Duration"] = 5,
                 })
@@ -22117,7 +21846,6 @@ local function registerNamelessFeatures()
         ["Stop"] = internal.stopSpecialEspTracking,
         ["KeepOnSoft"] = true,
     })
-    FeatureRegistry:RegisterSetter("SkeletonESP", "setSkeletonEspEnabled", true)
     FeatureRegistry:RegisterSetter("AutoMacro", "setAutoMacroEnabled", true)
     FeatureRegistry:RegisterSetter("Aimbot", "setCamlockEnabled", false)
     if isPC then FeatureRegistry:RegisterSetter("AimLock", "setAimLockEnabled", false) end
@@ -22525,7 +22253,7 @@ function internal.shutdown(force)
     internal.stopGodmode()
     local keepBackground = not force and not isDestroyed
         and (sharedState.silentAimManualEnabled or sharedState.autoShootEnabled or sharedState.autoMacro360.Enabled or espEnabled
-            or sharedState.skeletonEspConfig.Enabled or avatarCleaner.Enabled)
+            or avatarCleaner.Enabled)
     isDestroyed = not keepBackground
     sharedState.camlockFOVVisible = false
     if force then targetFilterUIActive = false end
