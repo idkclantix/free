@@ -8674,10 +8674,6 @@ local translations = {
         ["section.esp_extra"] = "Opciones De ESP",
         ["section.special_esp"] = "ESP Especial",
         ["toggle.owner_esp"] = "ESP Owner",
-        ["toggle.users_esp"] = "ESP Usuarios",
-        ["toggle.tester_esp"] = "ESP De Testers",
-        ["toggle.dev_esp"] = "ESP De Devs",
-        ["toggle.nameless_users_esp"] = "ESP De Usuarios De Nameless",
         ["toggle.show_teammates"] = "Mostrar Compañeros De Equipo",
         ["page.world_visuals"] = "Visuales Del Mundo",
         ["section.change_names"] = "Cambiar Nombres",
@@ -10775,23 +10771,14 @@ local ESP_SPECIAL_ROLES = {
     ["xitadospruebas"] = "Owner",
 }
 local ESP_SPECIAL_MAX_DISTANCE = 250
-local NAMELESS_USER_VIEWER = true
 internal.ownerEspViewer = true
-internal.specialEspCategoryEnabled = { ["Owner"] = true, ["User"] = true }
+internal.specialEspCategoryEnabled = { ["Owner"] = true }
 local ESP_SPECIAL_COLORS = {
     ["Owner"] = Color3.fromRGB(74, 136, 247),
-    ["User"] = Color3.fromRGB(255, 255, 255),
 }
 function internal.getEspSpecialRole(targetPlayer)
     if not targetPlayer then return nil end
     local role = ESP_SPECIAL_ROLES[targetPlayer.Name:lower()]
-    -- Users ESP only highlights players who are also running this hub's presence signal,
-    -- not every visible enemy on the server.
-    if not role and targetPlayer ~= player
-        and internal.specialEspCategoryEnabled["User"] ~= false
-        and internal.namelessPresenceState.Users[targetPlayer] then
-        role = "User"
-    end
     if role and internal.specialEspCategoryEnabled[role] == false then
         return nil
     end
@@ -10800,12 +10787,11 @@ end
 function internal.getEspSpecialStyle(targetPlayer)
     local role = internal.getEspSpecialRole(targetPlayer)
     if role == "Owner" then return ESP_SPECIAL_COLORS.Owner, "Owner" end
-    if role == "User" then return ESP_SPECIAL_COLORS.User, "Usuario" end
     return nil, nil
 end
 function internal.isEspSpecialTeammate(targetPlayer)
     local role = internal.getEspSpecialRole(targetPlayer)
-    if not role or role == "User" then return false end
+    if not role then return false end
     if GameState.isInLobby() then return false end
     local localTeam = internal.resolvePlayerTeam(player)
     local targetTeam = internal.resolvePlayerTeam(targetPlayer)
@@ -10851,218 +10837,6 @@ local espNameGui = nil
 local espNameLabels = {}
 local espSpecialPresent = {}
 sharedState.heartbeatConnection = nil
-internal.namelessPresenceState = {
-    ["Active"] = false,
-    ["Character"] = nil,
-    ["Animator"] = nil,
-    ["Tracks"] = {},
-    ["Animations"] = {},
-    ["Connections"] = {},
-    ["Users"] = {},
-    ["LastSeen"] = {},
-    ["ScanAccumulator"] = 0,
-    ["EmitAccumulator"] = 0,
-    ["Starting"] = false,
-    ["Generation"] = 0,
-    ["LastStart"] = 0,
-    ["LastRefresh"] = 0,
-    ["Ids"] = {"507784897", "507785072"},
-}
-function internal.stopNamelessSignalTracks()
-    local state = internal.namelessPresenceState
-    state.Generation += 1
-    state.Character = nil
-    state.Animator = nil
-    state.Starting = false
-    state.LastRefresh = 0
-    for _, track in ipairs(state.Tracks) do
-        pcall(function()
-            track:Stop(0)
-            track:Destroy()
-        end)
-    end
-    table.clear(state.Tracks)
-    for _, animation in ipairs(state.Animations) do
-        pcall(function() animation:Destroy() end)
-    end
-    table.clear(state.Animations)
-end
-function internal.playNamelessSignal(character)
-    local state = internal.namelessPresenceState
-    if not state.Active or isDestroyed or not character then return end
-    internal.stopNamelessSignalTracks()
-    state.Character = character
-    state.Starting = true
-    state.LastStart = os.clock()
-    local generation = state.Generation
-    task.spawn(function()
-        local humanoid = character:WaitForChild("Humanoid", 8)
-        local animator = humanoid and humanoid:WaitForChild("Animator", 8)
-        if state.Generation ~= generation or state.Character ~= character
-            or not state.Active or isDestroyed then return end
-        if not animator or not animator:IsA("Animator") then
-            internal.debugLog("Nameless Signal", "animator", "Signal could not start: local Animator is missing", 6)
-            state.Starting = false
-            return
-        end
-        state.Animator = animator
-        for _, animationId in ipairs(state.Ids) do
-            if state.Generation ~= generation or state.Character ~= character
-                or not state.Active or isDestroyed then return end
-            local animation = Instance.new("Animation")
-            animation.Name = "NamelessPresenceSwim"
-            animation.AnimationId = "rbxassetid://" .. animationId
-            local ok, track = pcall(function() return animator:LoadAnimation(animation) end)
-            if state.Generation ~= generation or state.Character ~= character
-                or not state.Active or isDestroyed then
-                if track then pcall(function() track:Stop(0); track:Destroy() end) end
-                animation:Destroy()
-                return
-            end
-            if ok and track then
-                local played = pcall(function()
-                    track.Priority = Enum.AnimationPriority.Core
-                    track.Looped = true
-                    track:Play(0.1, 0.01, 0.05)
-                end)
-                if played then
-                    state.Animations[#state.Animations + 1] = animation
-                    state.Tracks[#state.Tracks + 1] = track
-                    internal.debugLog("Nameless Signal", "emit:" .. animationId,
-                        "Signal animation started: " .. animationId, 8)
-                else
-                    pcall(function() track:Destroy() end)
-                    animation:Destroy()
-                end
-            else
-                animation:Destroy()
-            end
-        end
-        if state.Generation == generation then
-            state.Starting = false
-            state.LastRefresh = os.clock()
-        end
-    end)
-end
-function internal.ensureNamelessSignal()
-    local state = internal.namelessPresenceState
-    if not state.Active or isDestroyed then return end
-    local character = player.Character
-    if not character or not character.Parent then return end
-    local now = os.clock()
-    if state.Starting then
-        if now - state.LastStart > 18 then internal.playNamelessSignal(character) end
-        return
-    end
-    local humanoid = character:FindFirstChildOfClass("Humanoid")
-    local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
-    if state.Character ~= character or (animator and state.Animator ~= animator) then
-        internal.playNamelessSignal(character)
-        return
-    end
-    if not animator or #state.Tracks ~= #state.Ids then
-        if now - state.LastStart >= 8 then internal.playNamelessSignal(character) end
-        return
-    end
-    for _, track in ipairs(state.Tracks) do
-        local ok, playing = pcall(function() return track.IsPlaying end)
-        if not ok then
-            internal.playNamelessSignal(character)
-            return
-        end
-        if not playing then
-            local replayed = pcall(function() track:Play(0.1, 0.01, 0.05) end)
-            if not replayed and now - state.LastStart >= 8 then
-                internal.playNamelessSignal(character)
-                return
-            end
-        end
-    end
-    if now - state.LastRefresh >= 8 then
-        for _, track in ipairs(state.Tracks) do
-            pcall(function() track:Play(0.1, 0.01, 0.05) end)
-        end
-        state.LastRefresh = now
-    end
-end
-function internal.scanNamelessSignal()
-    local state = internal.namelessPresenceState
-    if not NAMELESS_USER_VIEWER or not state.Active or isDestroyed then return end
-    local now = os.clock()
-    for _, targetPlayer in ipairs(Players:GetPlayers()) do
-        if targetPlayer ~= player then
-            local character = targetPlayer.Character
-            local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-            local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
-            local foundSwim, foundSwimIdle = false, false
-            if animator then
-                local ok, tracks = pcall(function() return animator:GetPlayingAnimationTracks() end)
-                if ok and tracks then
-                    for _, track in ipairs(tracks) do
-                        local animation = track.Animation
-                        local id = animation and tostring(animation.AnimationId):match("(%d+)$")
-                        if id == state.Ids[1] then foundSwim = true end
-                        if id == state.Ids[2] then foundSwimIdle = true end
-                        if foundSwim and foundSwimIdle then break end
-                    end
-                end
-            elseif internal.Debug.Enabled then
-                internal.debugLog("Nameless Signal", "missing-animator:" .. targetPlayer.UserId,
-                    targetPlayer.Name .. ": Cannot scan animations without an Animator", 10)
-            end
-            if foundSwim and foundSwimIdle then
-                state.LastSeen[targetPlayer] = now
-                if not state.Users[targetPlayer] then
-                    internal.debugLog("Nameless Signal", "found:" .. targetPlayer.UserId,
-                        targetPlayer.Name .. ": Both presence animations detected; Nameless User recognized", 1)
-                    state.Users[targetPlayer] = true
-                    if internal.getEspSpecialRole(targetPlayer) then
-                        espSpecialPresent[targetPlayer] = true
-                    end
-                end
-            elseif state.Users[targetPlayer] then
-                if foundSwim or foundSwimIdle then
-                    state.LastSeen[targetPlayer] = now
-                elseif now - (state.LastSeen[targetPlayer] or 0) > 12 then
-                    internal.debugLog("Nameless Signal", "lost:" .. targetPlayer.UserId,
-                        targetPlayer.Name .. ": Presence signal expired after 12 seconds; removing Nameless User marker", 1)
-                    state.Users[targetPlayer] = nil
-                    state.LastSeen[targetPlayer] = nil
-                    if not ESP_SPECIAL_ROLES[targetPlayer.Name:lower()] then
-                        espSpecialPresent[targetPlayer] = nil
-                    end
-                end
-            end
-        end
-    end
-    for targetPlayer in pairs(state.Users) do
-        if targetPlayer.Parent ~= Players then
-            state.Users[targetPlayer] = nil
-            state.LastSeen[targetPlayer] = nil
-        end
-    end
-end
-function internal.startNamelessSignal()
-    local state = internal.namelessPresenceState
-    if state.Active or isDestroyed then return end
-    state.Active = true
-    state.ScanAccumulator = 0
-    state.EmitAccumulator = 0
-    state.Connections[1] = player.CharacterAdded:Connect(internal.playNamelessSignal)
-    state.Connections[2] = player.CharacterRemoving:Connect(function(character)
-        if state.Character == character then internal.stopNamelessSignalTracks() end
-    end)
-    if player.Character then internal.playNamelessSignal(player.Character) end
-    internal.scanNamelessSignal()
-end
-function internal.stopNamelessSignal()
-    local state = internal.namelessPresenceState
-    state.Active = false
-    internal.disconnectConnectionList(state.Connections)
-    internal.stopNamelessSignalTracks()
-    table.clear(state.Users)
-    table.clear(state.LastSeen)
-end
 function internal.getEspHighlightTemplate()
     local storage = game:GetService("ReplicatedStorage")
     local assets = storage:FindFirstChild("Assets")
@@ -11426,7 +11200,7 @@ function internal.updateESP()
 end
 function internal.setSpecialEspCategoryEnabled(role, enabled)
     if isDestroyed then return end
-    if role ~= "Owner" and role ~= "User" then return end
+    if role ~= "Owner" then return end
     enabled = enabled == true
     if internal.specialEspCategoryEnabled[role] == enabled then return end
     internal.specialEspCategoryEnabled[role] = enabled
@@ -11444,7 +11218,6 @@ end
 function internal.syncSpecialEspCategorySettings()
     for role, flag in pairs({
         ["Owner"] = "SpecialOwnerEspEnabled",
-        ["User"] = "SpecialUsersEspEnabled",
     }) do
         local value = VVindUI:GetValue(flag)
         if type(value) == "boolean" then
@@ -11456,7 +11229,6 @@ function internal.startSpecialEspTracking()
     if specialEspTrackingActive or isDestroyed then return not isDestroyed end
     specialEspTrackingActive = true
     table.clear(espSpecialPresent)
-    internal.startNamelessSignal()
     for _, targetPlayer in ipairs(Players:GetPlayers()) do
         internal.bindEspPlayer(targetPlayer)
         if targetPlayer ~= player and internal.getEspSpecialRole(targetPlayer) then
@@ -11472,8 +11244,6 @@ function internal.startSpecialEspTracking()
     end)
     espConnections[2] = Players.PlayerRemoving:Connect(function(targetPlayer)
         internal.unbindEspPlayer(targetPlayer)
-        internal.namelessPresenceState.Users[targetPlayer] = nil
-        internal.namelessPresenceState.LastSeen[targetPlayer] = nil
         espSpecialPresent[targetPlayer] = nil
         internal.invalidateTargetSnapshots(targetPlayer)
     end)
@@ -11490,18 +11260,6 @@ function internal.startSpecialEspTracking()
         if not specialEspTrackingActive or isDestroyed then return end
         espHighlightAccumulator += deltaTime
         espNameAccumulator += deltaTime
-        internal.namelessPresenceState.EmitAccumulator += deltaTime
-        if internal.namelessPresenceState.EmitAccumulator >= 2 then
-            internal.namelessPresenceState.EmitAccumulator = 0
-            internal.ensureNamelessSignal()
-        end
-        if NAMELESS_USER_VIEWER then
-            internal.namelessPresenceState.ScanAccumulator += deltaTime
-            if internal.namelessPresenceState.ScanAccumulator >= 1 then
-                internal.namelessPresenceState.ScanAccumulator = 0
-                internal.scanNamelessSignal()
-            end
-        end
         if espHighlightAccumulator >= 0.35 then
             espHighlightAccumulator = 0
             if espEnabled or next(espSpecialPresent) or next(espOwnedHighlights) then
@@ -11520,7 +11278,6 @@ function internal.startSpecialEspTracking()
 end
 function internal.stopSpecialEspTracking()
     specialEspTrackingActive = false
-    internal.stopNamelessSignal()
     if sharedState.heartbeatConnection then
         sharedState.heartbeatConnection:Disconnect()
         sharedState.heartbeatConnection = nil
@@ -21643,23 +21400,20 @@ uiSections.telaMovementTab:AddToggle({
             FeatureRegistry:SetActive("Godmode", false)
             return
         end
-        -- Solo debe funcionar estando dentro de la partida (no en el lobby).
-        if internal.isInLobby and internal.isInLobby() then
-            FeatureRegistry:SetActive("Godmode", false)
+        local ok = FeatureRegistry:SetActive("Godmode", true)
+        if not ok then
             task.defer(function()
                 pcall(function() VVindUI:SetUIElementValue("GoodModeEnabled", false, true) end)
             end)
             pcall(function()
                 VVindUI:Notify({
                     ["Title"] = "Nameless Hub",
-                    ["Text"] = "GoodMode solo está disponible dentro de la partida.",
+                    ["Text"] = "No se pudo activar GoodMode; revisa la consola del ejecutor.",
                     ["Type"] = "warning",
                     ["Duration"] = 5,
                 })
             end)
-            return
         end
-        FeatureRegistry:SetActive("Godmode", true)
     end,
 })
 uiSections.telaMovementTab:AddToggle({
@@ -22124,139 +21878,123 @@ end
 -- ══════════════════════════════════════════════
 --  GOODMODE (GODMODE) LOGIC — Nameless Hub (Dmvs)
 --  Evita que el personaje reciba daño y muera.
---  Solo debe aplicarse dentro de la partida (no en el lobby).
 -- ══════════════════════════════════════════════
-local gmPlayers = game:GetService("Players")
-local gmPlayer  = gmPlayers.LocalPlayer
+local gmPlayers    = game:GetService("Players")
+local gmPlayer     = gmPlayers.LocalPlayer
+local gmRunService = game:GetService("RunService")
 
 local godmodeState = {
     Active      = false,
     Connections = {},
     Hooks       = {},
+    Humanoid    = nil,
 }
 
-local function hookHumanoid(humanoid)
-    local healthConn = humanoid.HealthChanged:Connect(function(newHealth)
-        if not godmodeState.Active then return end
-        if newHealth < humanoid.MaxHealth then
+local function gmTrackConnection(conn)
+    if typeof(conn) == "RBXScriptConnection" then
+        godmodeState.Connections[#godmodeState.Connections + 1] = conn
+    end
+end
+
+local function gmRestoreHealth(humanoid)
+    if not humanoid or not humanoid.Parent then return end
+    pcall(function()
+        if typeof(humanoid.Health) == "number" and humanoid.Health < humanoid.MaxHealth then
             humanoid.Health = humanoid.MaxHealth
         end
     end)
-
-    local diedConn = humanoid.Died:Connect(function()
-        if not godmodeState.Active then return end
-        humanoid.Health = humanoid.MaxHealth
-    end)
-
-    pcall(function()
-        humanoid:SetStateEnabled(Enum.HumanoidStateType.Dead,       false)
-        humanoid:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
-        humanoid:SetStateEnabled(Enum.HumanoidStateType.Ragdoll,     false)
-    end)
-
-    godmodeState.Connections[#godmodeState.Connections + 1] = healthConn
-    godmodeState.Connections[#godmodeState.Connections + 1] = diedConn
-    return humanoid
 end
 
-local function shieldCharacterParts(character)
-    for _, part in ipairs(character:GetDescendants()) do
-        if part:IsA("BasePart") then
-            pcall(function() part.CanTouch = false end)
-        end
-    end
-    local descConn = character.DescendantAdded:Connect(function(desc)
-        if not godmodeState.Active then return end
-        if desc:IsA("BasePart") then
-            task.defer(function()
-                if desc and desc.Parent then
-                    pcall(function() desc.CanTouch = false end)
-                end
-            end)
-        end
-    end)
-    godmodeState.Connections[#godmodeState.Connections + 1] = descConn
-end
-
-local function restoreCharacterParts(character)
-    if not character then return end
-    for _, part in ipairs(character:GetDescendants()) do
-        if part:IsA("BasePart") then
-            pcall(function() part.CanTouch = true end)
-        end
-    end
-end
-
-local function onCharacterAdded(character)
-    if not godmodeState.Active then return end
-    local humanoid = character:WaitForChild("Humanoid", 10)
-    if not humanoid then return end
-
-    hookHumanoid(humanoid)
-    shieldCharacterParts(character)
-
-    task.spawn(function()
-        while godmodeState.Active and humanoid and humanoid.Parent do
-            if humanoid.Health < humanoid.MaxHealth then
-                humanoid.Health = humanoid.MaxHealth
-            end
-            task.wait(0.03)
-        end
-    end)
-end
-
-local function installMethodHook()
-    local humanoid = gmPlayer.Character and gmPlayer.Character:FindFirstChildOfClass("Humanoid")
-    if not humanoid then return end
-
-    local mt = getrawmetatable and getrawmetatable(humanoid)
-    if not mt then return end
+local function installMethodHook(humanoid)
+    if not humanoid or godmodeState.Hooks.mt then return end
+    if type(getrawmetatable) ~= "function" then return end
+    local ok, mt = pcall(getrawmetatable, humanoid)
+    if not ok or type(mt) ~= "table" then return end
 
     local prevNewIndex = rawget(mt, "__newindex")
-    local wasReadOnly = isreadonly and isreadonly(mt)
-    if wasReadOnly and setreadonly then setreadonly(mt, false) end
+    local wasReadOnly = (type(isreadonly) == "function") and isreadonly(mt) or false
+    if wasReadOnly and type(setreadonly) == "function" then pcall(setreadonly, mt, false) end
 
-    local hookFn = newcclosure and newcclosure(function(self, key, value)
-        if godmodeState.Active and key == "Health" and typeof(value) == "number" and value < self.MaxHealth then
-            return
-        end
-        if prevNewIndex then
-            return prevNewIndex(self, key, value)
-        end
-        rawset(self, key, value)
-    end)
+    local hookFn
+    if type(newcclosure) == "function" then
+        hookFn = newcclosure(function(self, key, value)
+            if godmodeState.Active and key == "Health" and typeof(value) == "number" and value < self.MaxHealth then
+                return
+            end
+            if type(prevNewIndex) == "function" then
+                return prevNewIndex(self, key, value)
+            end
+            rawset(self, key, value)
+        end)
+    end
     if not hookFn then return end
-    rawset(mt, "__newindex", hookFn)
+    local hooked = pcall(rawset, mt, "__newindex", hookFn)
+    if not hooked then return end
 
     godmodeState.Hooks.mt           = mt
     godmodeState.Hooks.prevNewIndex = prevNewIndex
     godmodeState.Hooks.wasReadOnly  = wasReadOnly
-
-    if wasReadOnly and setreadonly then setreadonly(mt, true) end
+    if wasReadOnly and type(setreadonly) == "function" then pcall(setreadonly, mt, true) end
 end
 
 local function removeMethodHook()
     local hook = godmodeState.Hooks
     if not hook.mt then return end
-
     local wasReadOnly = hook.wasReadOnly
-    if wasReadOnly and setreadonly then setreadonly(hook.mt, false) end
-    rawset(hook.mt, "__newindex", hook.prevNewIndex)
-    if wasReadOnly and setreadonly then setreadonly(hook.mt, true) end
-
+    if wasReadOnly and type(setreadonly) == "function" then pcall(setreadonly, hook.mt, false) end
+    pcall(rawset, hook.mt, "__newindex", hook.prevNewIndex)
+    if wasReadOnly and type(setreadonly) == "function" then pcall(setreadonly, hook.mt, true) end
     godmodeState.Hooks = {}
+end
+
+local function hookHumanoid(humanoid)
+    if not humanoid then return end
+    godmodeState.Humanoid = humanoid
+
+    local healthConn = humanoid.HealthChanged:Connect(function(newHealth)
+        if not godmodeState.Active then return end
+        if typeof(newHealth) == "number" and newHealth < humanoid.MaxHealth then
+            gmRestoreHealth(humanoid)
+        end
+    end)
+    gmTrackConnection(healthConn)
+
+    local diedConn = humanoid.Died:Connect(function()
+        if not godmodeState.Active then return end
+        gmRestoreHealth(humanoid)
+        pcall(function()
+            humanoid:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
+        end)
+    end)
+    gmTrackConnection(diedConn)
+
+    pcall(function()
+        humanoid:SetStateEnabled(Enum.HumanoidStateType.Dead,        false)
+        humanoid:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
+        humanoid:SetStateEnabled(Enum.HumanoidStateType.Ragdoll,     false)
+        humanoid.BreakJointsOnDeath = false
+    end)
+    gmRestoreHealth(humanoid)
+    installMethodHook(humanoid)
+end
+
+local function onCharacterAdded(character)
+    if not godmodeState.Active or not character then return end
+    local humanoid = character:WaitForChild("Humanoid", 10)
+    if not humanoid or not humanoid.Parent then return end
+    hookHumanoid(humanoid)
 end
 
 local function clearGodmodeConnections()
     for _, c in ipairs(godmodeState.Connections) do
-        pcall(function() c:Disconnect() end)
+        pcall(function()
+            if typeof(c) == "RBXScriptConnection" and c.Connected then c:Disconnect() end
+        end)
     end
     godmodeState.Connections = {}
 end
 
 function internal.startGodmode()
-    -- Sin efecto en el lobby; el toggle también se revierte ahí desde la UI.
-    if internal.isInLobby and internal.isInLobby() then return false end
     if godmodeState.Active then return true end
     godmodeState.Active = true
 
@@ -22266,9 +22004,17 @@ function internal.startGodmode()
     local respawnConn = gmPlayer.CharacterAdded:Connect(function(char)
         task.delay(0.1, function() onCharacterAdded(char) end)
     end)
-    godmodeState.Connections[#godmodeState.Connections + 1] = respawnConn
+    gmTrackConnection(respawnConn)
 
-    pcall(installMethodHook)
+    local heartbeatConn = gmRunService.Heartbeat:Connect(function()
+        if not godmodeState.Active then return end
+        local humanoid = godmodeState.Humanoid
+        if humanoid and humanoid.Parent then
+            gmRestoreHealth(humanoid)
+        end
+    end)
+    gmTrackConnection(heartbeatConn)
+
     return true
 end
 
@@ -22278,6 +22024,7 @@ function internal.stopGodmode()
 
     clearGodmodeConnections()
     pcall(removeMethodHook)
+    godmodeState.Humanoid = nil
 
     local character = gmPlayer.Character
     if character then
@@ -22286,10 +22033,10 @@ function internal.stopGodmode()
             pcall(function()
                 humanoid:SetStateEnabled(Enum.HumanoidStateType.Dead,        true)
                 humanoid:SetStateEnabled(Enum.HumanoidStateType.FallingDown, true)
-                humanoid:SetStateEnabled(Enum.HumanoidStateType.Ragdoll,      true)
+                humanoid:SetStateEnabled(Enum.HumanoidStateType.Ragdoll,     true)
+                humanoid.BreakJointsOnDeath = true
             end)
         end
-        restoreCharacterParts(character)
     end
 end
 
@@ -22306,14 +22053,6 @@ uiSections.specialEspTab:AddToggle({
     ["Default"] = true,
     ["Callback"] = function(enabled)
         internal.setSpecialEspCategoryEnabled("Owner", enabled)
-    end,
-})
-uiSections.specialEspTab:AddToggle({
-    ["Text"] = VVindUI:Translate("toggle.users_esp"), ["TextKey"] = "toggle.users_esp",
-    ["Flag"] = "SpecialUsersEspEnabled",
-    ["Default"] = false,
-    ["Callback"] = function(enabled)
-        internal.setSpecialEspCategoryEnabled("User", enabled)
     end,
 })
 uiSections.animTab = internal.createSection("animations", "section.animation_mixer", "sliders-horizontal")
