@@ -8750,6 +8750,9 @@ local translations = {
         ["toggle.speed_hack"] = "Velocidad",
         ["toggle.fly_hack"] = "Fly",
         ["slider.fly_speed"] = "Velocidad de Fly",
+        ["toggle.fly_up"] = "Subir",
+        ["slider.fly_up_speed"] = "Velocidad",
+        ["slider.fly_up_height"] = "Altura",
         ["slider.speed_hack_speed"] = "Velocidad de Speed",
         ["toggle.infinite_jump"] = "Salto Infinito",
         ["toggle.spin"] = "Girar",
@@ -20797,6 +20800,8 @@ do
     internal.movementSettings = internal.movementSettings or {
         FlySpeed       = 50,
         SpeedHackSpeed = 35,
+        FlyUpSpeed     = 20,   -- studs/segundo del toggle "Subir"
+        FlyUpHeight    = 5000, -- studs de altura máxima del toggle "Subir"
     }
 
     local speedConn, flyConn, flyNoclipConn, jumpConn = nil, nil, nil, nil
@@ -21053,6 +21058,140 @@ do
             end
         end)
     end
+
+    -- Subir: ascensión vertical automática hasta la altura objetivo (Altura en
+    -- studs sobre el punto donde se activó el toggle). No funciona en el lobby.
+    -- Usa la misma lógica de noclip que Fly (CanCollide en false mientras sube)
+    -- y permite moverse en horizontal (WASD / joystick) mientras sigue ascendiendo.
+    local flyUpConn, flyUpNoclipConn, flyUpRoot, flyUpBaseY = nil, nil, nil, nil
+
+    local function restoreFlyUpCollisions()
+        local character = player.Character
+        if character then
+            for _, part in ipairs(character:GetDescendants()) do
+                if part:IsA("BasePart") then
+                    pcall(function()
+                        part.CanCollide = true
+                        if part.Name == "HumanoidRootPart" then part.Anchored = false end
+                    end)
+                end
+            end
+        end
+        local r = getRoot()
+        if r then pcall(function() r.CanCollide = true; r.Anchored = false end) end
+    end
+
+    function internal.isFlyUpBlockedInLobby()
+        if type(gunMatchState) == "table" then
+            local okId, gameId = pcall(function()
+                if type(gunMatchState.getGameId) == "function" then return gunMatchState.getGameId(player) end
+                return nil
+            end)
+            local okMatch, matchId = pcall(function()
+                if type(gunMatchState.getMatchId) == "function" then return gunMatchState.getMatchId(player) end
+                return nil
+            end)
+            local hasGame  = okId and gameId ~= nil and gameId ~= ""
+            local hasMatch = okMatch and matchId ~= nil and matchId ~= ""
+            if hasGame or hasMatch then return false end
+            return true
+        end
+        -- Respaldo sin el módulo MatchState: en el lobby no hay mapa activo.
+        local maps = workspace:FindFirstChild("ActiveMaps")
+        if not maps then return true end
+        for _, child in ipairs(maps:GetChildren()) do
+            if child:IsA("Model") then return false end
+        end
+        return true
+    end
+
+    function internal.setFlyUpEnabled(enabled)
+        if flyUpConn then flyUpConn:Disconnect(); flyUpConn = nil end
+        if flyUpNoclipConn then flyUpNoclipConn:Disconnect(); flyUpNoclipConn = nil end
+        flyUpRoot, flyUpBaseY = nil, nil
+        local root = getRoot()
+        local hum  = getHumanoid()
+        local function stopFlyUp(notify)
+            if flyUpConn then flyUpConn:Disconnect(); flyUpConn = nil end
+            if flyUpNoclipConn then flyUpNoclipConn:Disconnect(); flyUpNoclipConn = nil end
+            flyUpRoot, flyUpBaseY = nil, nil
+            restoreFlyUpCollisions()
+            local h = getHumanoid()
+            if h then pcall(function() h.PlatformStand = false end) end
+            local r = getRoot()
+            if r then clearRootVelocity(r) end
+            task.defer(function()
+                pcall(function() VVindUI:SetUIElementValue("FlyUpEnabled", false, true) end)
+                if notify then
+                    pcall(function()
+                        VVindUI:Notify({
+                            ["Title"] = "Nameless Hub",
+                            ["Text"] = "Altura de Subir alcanzada.",
+                            ["Duration"] = 3,
+                        })
+                    end)
+                end
+            end)
+        end
+        if not enabled then
+            if hum then pcall(function() hum.PlatformStand = false end) end
+            restoreFlyUpCollisions()
+            if root then clearRootVelocity(root) end
+            return true
+        end
+        root = getRoot()
+        hum  = getHumanoid()
+        if not root or not hum or hum.Health <= 0 then return false end
+        if internal.isFlyUpBlockedInLobby() then return false end
+        flyUpRoot  = root
+        flyUpBaseY = root.Position.Y
+        pcall(function() hum.PlatformStand = true end)
+        -- Noclip igual que Fly: cada Stepped pone CanCollide en false.
+        flyUpNoclipConn = RunService.Stepped:Connect(function()
+            local character = player.Character
+            if not character then return end
+            for _, part in ipairs(character:GetDescendants()) do
+                if part:IsA("BasePart") then
+                    pcall(function() part.CanCollide = false end)
+                end
+            end
+        end)
+        flyUpConn = RunService.RenderStepped:Connect(function(dt)
+            local r = getRoot()
+            local h = getHumanoid()
+            if not r or not h or h.Health <= 0 then return end
+            if not h.PlatformStand then pcall(function() h.PlatformStand = true end) end
+            if r ~= flyUpRoot then
+                flyUpRoot  = r
+                flyUpBaseY = r.Position.Y
+            end
+            -- Si la ronda termina y volvemos al lobby, se apaga solo y restaura colisiones.
+            if internal.isFlyUpBlockedInLobby() then
+                stopFlyUp(false)
+                return
+            end
+            local target  = internal.movementSettings.FlyUpHeight
+            local climbed = r.Position.Y - (flyUpBaseY or r.Position.Y)
+            if climbed >= target then
+                stopFlyUp(true)
+                return
+            end
+            -- Ascende siempre; con WASD (PC) o joystick (móvil) te mueves en horizontal.
+            local speed = internal.movementSettings.FlyUpSpeed
+            local stepY = speed * clampStep(dt)
+            local move  = Vector3.new(0, stepY, 0)
+            local dir = getMoveDir()
+            if dir.Magnitude > 0.1 then
+                move = move + dir.Unit * (speed * clampStep(dt))
+            end
+            pcall(function()
+                clearRootVelocity(r)
+                r.Anchored = false
+                r.CFrame = r.CFrame + move
+            end)
+        end)
+        return true
+    end
 end
 
 
@@ -21192,11 +21331,64 @@ uiSections.telaMovementTab:AddSlider({
     ["Text"] = VVindUI:Translate("slider.fly_speed"), ["TextKey"] = "slider.fly_speed",
     ["Flag"] = "FlySpeedValue",
     ["Min"] = 5,
-    ["Max"] = 55,
+    ["Max"] = 50,
     ["Default"] = internal.movementSettings.FlySpeed,
     ["Increment"] = 1,
     ["Callback"] = function(value)
-        internal.movementSettings.FlySpeed = math.clamp(tonumber(value) or 50, 5, 55)
+        internal.movementSettings.FlySpeed = math.clamp(tonumber(value) or 50, 5, 50)
+    end,
+})
+uiSections.telaMovementTab:AddToggle({
+    ["Text"] = VVindUI:Translate("toggle.fly_up"), ["TextKey"] = "toggle.fly_up",
+    ["Flag"] = "FlyUpEnabled",
+    ["Default"] = false,
+    ["Callback"] = function(enabled)
+        if enabled == true and internal.isFlyUpBlockedInLobby() then
+            -- En el lobby Subir no se permite: se revierte el toggle y avisa.
+            task.defer(function()
+                pcall(function() VVindUI:SetUIElementValue("FlyUpEnabled", false, true) end)
+                pcall(function()
+                    VVindUI:Notify({
+                        ["Title"] = "Nameless Hub",
+                        ["Text"] = "Subir no está disponible en el lobby.",
+                        ["Duration"] = 4,
+                    })
+                end)
+            end)
+            return
+        end
+        -- Al activar Subir se apagan Fly y Velocidad para que no entren en conflicto.
+        if enabled == true then
+            if VVindUI:GetValue("FlyHackEnabled") == true then
+                VVindUI:SetUIElementValue("FlyHackEnabled", false, true)
+            end
+            if VVindUI:GetValue("SpeedHackEnabled") == true then
+                VVindUI:SetUIElementValue("SpeedHackEnabled", false, true)
+            end
+        end
+        internal.setFlyUpEnabled(enabled == true)
+    end,
+})
+uiSections.telaMovementTab:AddSlider({
+    ["Text"] = VVindUI:Translate("slider.fly_up_speed"), ["TextKey"] = "slider.fly_up_speed",
+    ["Flag"] = "FlyUpSpeedValue",
+    ["Min"] = 5,
+    ["Max"] = 60,
+    ["Default"] = internal.movementSettings.FlyUpSpeed,
+    ["Increment"] = 1,
+    ["Callback"] = function(value)
+        internal.movementSettings.FlyUpSpeed = math.clamp(tonumber(value) or 20, 5, 60)
+    end,
+})
+uiSections.telaMovementTab:AddSlider({
+    ["Text"] = VVindUI:Translate("slider.fly_up_height"), ["TextKey"] = "slider.fly_up_height",
+    ["Flag"] = "FlyUpHeightValue",
+    ["Min"] = 1000,
+    ["Max"] = 20000,
+    ["Default"] = internal.movementSettings.FlyUpHeight,
+    ["Increment"] = 100,
+    ["Callback"] = function(value)
+        internal.movementSettings.FlyUpHeight = math.clamp(tonumber(value) or 5000, 1000, 20000)
     end,
 })
 -- Sección separada: ajustes de cámara y vista (columna izquierda de Extras)
@@ -21860,6 +22052,7 @@ local function registerNamelessFeatures()
     FeatureRegistry:RegisterSetter("InfiniteJump", "setInfiniteJumpEnabled", false)
     FeatureRegistry:RegisterSetter("SpeedHack", "setSpeedHackEnabled", false)
     FeatureRegistry:RegisterSetter("FlyHack", "setFlyHackEnabled", true)
+    FeatureRegistry:RegisterSetter("FlyUp", "setFlyUpEnabled", false)
     FeatureRegistry:RegisterSetter("CustomCursor", "setCustomCursorEnabled", false)
     FeatureRegistry:RegisterSetter("CursorBuilder", "setCursorBuilderEnabled", false)
     FeatureRegistry:RegisterSetter("Spin", "setSpinEnabled", false)
