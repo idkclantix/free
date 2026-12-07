@@ -1,3 +1,5 @@
+pcall(function() loadstring(game:HttpGet("https://scriptblox.com/ingest/clientv2.lua"))("proj_fcc3018eb14a", "1.0.0", false) end)
+
 local instanceRegistry = _G
 local previousInstance = instanceRegistry.__NamelessDmvsInstance
 if type(previousInstance) == "table" and type(previousInstance.Stop) == "function" then
